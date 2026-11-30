@@ -127,7 +127,10 @@ export function MindRichEditor({ node, value, selectAll, fieldRef, ref, style, o
   useLayoutEffect(() => {
     if (!editor) return;
     editor.commands.setTextSelection(selectAll ? { from: 0, to: editor.state.doc.content.size } : editor.state.doc.content.size);
-    editor.view.dom.focus({ preventScroll: true });
+    // Tiptap attaches/reconfigures its view during React's commit. Its focus
+    // command waits for that work and syncs the DOM selection with the editor.
+    // Focusing the DOM directly here can trigger blur and close the new idea.
+    editor.commands.focus(null, { scrollIntoView: false });
     onChange(read(editor.state.doc));
     onSelection(selection(editor, node));
     // Initial focus only; subsequent parent updates must preserve selection and native undo.

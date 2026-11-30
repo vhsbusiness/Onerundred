@@ -99,3 +99,9 @@ Validação: tipos, lint, oito testes do mapa e build; Chrome local 375/1440 px,
 O dono salva os IDs recolhidos em `Setting` (`mind-folds:<boardId>`), sem migration. `getBoard` fornece essa visualização apenas a quem tem acesso ao quadro. Preferências anteriores do dono no navegador são sincronizadas ao abrir o mapa; o envio do convite aguarda a sincronização. O endpoint de gravação exige o dono e o ID da conta que abriu a aba. Recolher/expandir continua sem alterar nós ou histórico de edição. Os IDs temporariamente removidos são mantidos para desfazer/refazer.
 
 Convidados sem preferência nova iniciam com o estado do dono; quando alteram, usam uma preferência local própria (v2), isolada por conta/quadro. Abas da mesma conta continuam sincronizadas. O padrão visual do canvas é claro desde o primeiro HTML; uma escolha explícita pelo escuro é respeitada.
+
+## Novas ideias prontas para digitar — 30/11/2026
+
+Novos textos e ramos abrem em edição com o título inicial selecionado: Tab, Enter, Shift+Tab, botões de adicionar, ferramenta de texto e menu de criação. O foco usa o comando do Tiptap, que aguarda a montagem da view e sincroniza a seleção. A criação de irmão/pai desmonta o editor anterior enquanto seu blur está suprimido, impedindo que ele feche o novo campo; falha na criação restaura o rascunho anterior.
+
+Validação: TypeScript, ESLint, build e nove testes do mapa. Chrome em 1440/375 px e WebKit com configuração de iPhone em 375 px: digitação sem clique adicional em todos os caminhos, seleção parcial preservada, hierarquia, recarga, rede lenta e recuperação de rascunho após erro simulado. O teclado virtual de um aparelho físico não foi verificado.

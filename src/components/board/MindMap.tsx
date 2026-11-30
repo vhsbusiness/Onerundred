@@ -617,11 +617,17 @@ export function MindMap({ viewerId, boardId, ownerView = [], isOwner = false, no
   function relativeBranch(id: string, action: "parent" | "sibling") {
     const draft = editor;
     skipBlur.current = true;
+    // Unmount the previous editor while blur is suppressed, as in addBranch.
+    // Otherwise its delayed blur can close the newly created sibling/parent.
+    edit(null);
     void save(async () => {
       try {
         const node = await http.post<MindNodeDTO>(url+"/estrutura", {action, id, ...(draft?.id === id && draft.title.trim() ? trimMindText(draft) : {})});
         selectTitleOnFocus.current = node.id;
         select(node.id); focus(node,view.zoom); edit({id:node.id,title:node.title,textSpans:node.textSpans ?? "",selectAll:true});
+      } catch (error) {
+        if (draft) edit(draft);
+        throw error;
       } finally { skipBlur.current = false; }
     });
   }
