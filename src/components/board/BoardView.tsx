@@ -39,15 +39,15 @@ import { Avatar } from "@/components/profile/ProfilePage";
 import { askConfirm, notify } from "@/components/ui/ConfirmProvider";
 import { LIST_SORT_PREFIX, ListColumn } from "./ListColumn";
 
-export function BoardView({ viewerId, boardId, initialBoard }: { viewerId: string; boardId: string; initialBoard?: BoardDTO }) {
+export function BoardView({ viewerId, boardId, initialBoard, initialCardId = null }: {
+  viewerId: string; boardId: string; initialBoard?: BoardDTO; initialCardId?: string | null;
+}) {
   const router = useRouter();
   const [board, setBoard] = useState<BoardDTO | null>(initialBoard ?? null);
   const [error, setError] = useState<string | null>(null);
   const [activeId, setActiveId] = useState<UniqueIdentifier | null>(null);
-  // Tarefa aberta via URL (?card=ID) ou por clique
-  const [openCardId, setOpenCardId] = useState<string | null>(() =>
-    typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("card"),
-  );
+  // O servidor e o navegador abrem a mesma tarefa já na primeira renderização.
+  const [openCardId, setOpenCardId] = useState<string | null>(initialCardId);
   const [addingList, setAddingList] = useState(false);
   const [importing, setImporting] = useState(false);
   const [sharing, setSharing] = useState(false);

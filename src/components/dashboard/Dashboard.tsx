@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { formatPercent, http, TONE_PILL, TONE_TEXT, useNow } from "@/lib/client";
 import { scoreTone, type PeriodScore } from "@/lib/metrics";
 import { formatDayLong, formatDuration } from "@/lib/time";
@@ -117,14 +117,20 @@ export function Dashboard({ initialData, initialAi, initialPerf }: { initialData
   const [data, setData] = useState<DashboardDTO | null>(initialData ?? null);
   const [perf, setPerf] = useState<PerformanceDTO | null>(initialPerf ?? null);
   const [error, setError] = useState<string | null>(null);
+  const loadSequence = useRef(0);
 
   const load = useCallback(async () => {
+    const request = ++loadSequence.current;
     try {
-      setData(await http.get<DashboardDTO>("/api/dashboard"));
+      const next = await http.get<DashboardDTO>("/api/dashboard");
+      if (request !== loadSequence.current) return;
+      setData(next);
       setError(null);
-      http.get<PerformanceDTO>("/api/performance").then(setPerf).catch(() => {});
+      http.get<PerformanceDTO>("/api/performance").then(value => {
+        if (request === loadSequence.current) setPerf(value);
+      }).catch(() => {});
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Erro ao carregar");
+      if (request === loadSequence.current) setError(e instanceof Error ? e.message : "Erro ao carregar");
     }
   }, []);
 
@@ -136,6 +142,9 @@ export function Dashboard({ initialData, initialAi, initialPerf }: { initialData
     const onFocus = () => load();
     window.addEventListener("focus", onFocus);
     return () => {
+      // Invalidate the latest request, not the sequence at effect setup (not a DOM ref).
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      loadSequence.current++;
       clearInterval(id);
       window.removeEventListener("focus", onFocus);
     };
@@ -144,7 +153,8 @@ export function Dashboard({ initialData, initialAi, initialPerf }: { initialData
   // Relógio (a cada minuto) para o horário previsto de terminar; vale 0 até montar.
   const nowMs = useNow(true, 60000);
 
-  if (error) {
+  // Background refresh failures must not unmount timers, dialogs or the panel.
+  if (error && !data) {
     return (
       <div className="card p-6 text-sm text-red">
         {error}{" "}
@@ -186,6 +196,8 @@ export function Dashboard({ initialData, initialAi, initialPerf }: { initialData
           <p className="text-sm text-ink-2">{formatDayLong(data.todayKey)}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+        {error && <button type="button" className="pill pill-orange" onClick={load}
+          title={error} aria-label="Tentar atualizar o painel">Atualização pendente</button>}
         <DayPicker value={data.todayKey} />
         {data.runningTask && (
           <Link

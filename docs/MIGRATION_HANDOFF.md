@@ -268,3 +268,12 @@ PATCH utiliza uma cópia da definição original para rejeitar sobreposição de
 Validação: 14 testes financeiros (7 novos de edição), TypeScript, ESLint e build. Chrome 1440/375 e WebKit 375: formulário preenchido, duração sem mudanças, edição completa, falha/retry, valores/histórico preservados, bloqueio de mudança das datas registradas, alteração/desativação do lembrete, conflito entre abas com reabertura atualizada e persistência após recarga. Contas e banco temporários, QA `/private/tmp/onerundred-saving-edit-n51rc9zy`. Sem push/deploy desta edição.
 
 Última publicação confirmada: `6a94f66`, Railway `ece757fa-8bd5-4539-aa7d-e966034fe794` SUCCESS; migration das metas aplicada, aplicativo iniciado e chunk público idêntico ao build testado em 25/11/2026.
+
+
+## Estabilidade de atualização e abertura de telas — 14/12/2026
+
+Foram reproduzidas três causas de piscadas: falhas temporárias no refresh do Dashboard desmontavam todo o painel; janelas reaplicavam o bloqueio de rolagem em cada atualização do cronômetro porque o efeito dependia de um callback instável; links diretos `?card=ID` divergiam entre servidor e navegador e geravam erro de hidratação do React.
+
+Dashboard mantém dados, cronômetro e rascunhos em falhas de atualização, com aviso discreto e nova tentativa; respostas antigas não substituem a consulta mais recente. Modal usa o callback atual sem reinstalar o efeito e mantém um bloqueio compartilhado até fechar a última janela, restaurando o overflow anterior. A página do quadro resolve a tarefa da URL no servidor e passa o mesmo estado inicial ao navegador. Sem alteração de schema ou dados.
+
+Regressões locais com contas/banco descartáveis: falha HTTP, desconexão, recuperação, respostas fora de ordem, preservação do rascunho e da identidade do cronômetro, janelas sobrepostas, links diretos de tarefas e edição longa do mapa. O bloqueio de rolagem passou de quatro mutações em 2,3 segundos para zero; não houve movimento contínuo do mapa nem erros de hidratação após os ajustes. TypeScript, ESLint, build de produção e nove testes do mapa passaram. Chrome desktop (1440 px), Chrome mobile e WebKit mobile (375 px) passaram, incluindo ausência de rolagem horizontal. QA em `/private/tmp/onerundred-flicker-by5s1h72`.

@@ -1,7 +1,20 @@
 "use client";
 
 import { X } from "lucide-react";
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useEffectEvent, type ReactNode } from "react";
+
+let scrollLocks = 0;
+let previousOverflow = "";
+
+function lockPageScroll() {
+  if (scrollLocks++ === 0) {
+    previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+  }
+  return () => {
+    if (--scrollLocks === 0) document.body.style.overflow = previousOverflow;
+  };
+}
 
 export function Modal({
   open,
@@ -16,18 +29,20 @@ export function Modal({
   children: ReactNode;
   wide?: boolean;
 }) {
+  const close = useEffectEvent(onClose);
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") close();
     };
     window.addEventListener("keydown", onKey);
-    document.body.style.overflow = "hidden";
+    // Keep the lock across timer ticks/form edits and overlapping dialogs.
+    const unlock = lockPageScroll();
     return () => {
       window.removeEventListener("keydown", onKey);
-      document.body.style.overflow = "";
+      unlock();
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 
