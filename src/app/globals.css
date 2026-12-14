@@ -426,21 +426,16 @@ body {
   width: 28px;
   pointer-events: none;
   opacity: 0;
-  background: color-mix(in srgb, var(--color-bg) 76%, transparent);
-  -webkit-backdrop-filter: blur(3px);
-  backdrop-filter: blur(3px);
   transition: opacity 160ms ease;
 }
 .board-viewport::before {
   left: calc(50% - 50vw);
-  -webkit-mask-image: linear-gradient(to right, black, transparent);
-  mask-image: linear-gradient(to right, black, transparent);
+  background: linear-gradient(to right, color-mix(in srgb, var(--color-bg) 76%, transparent), transparent);
   border-left: 1px solid var(--color-line-2);
 }
 .board-viewport::after {
   right: calc(50% - 50vw);
-  -webkit-mask-image: linear-gradient(to left, black, transparent);
-  mask-image: linear-gradient(to left, black, transparent);
+  background: linear-gradient(to left, color-mix(in srgb, var(--color-bg) 76%, transparent), transparent);
   border-right: 1px solid var(--color-line-2);
 }
 .board-viewport[data-edge-left="true"]::before,
@@ -454,12 +449,6 @@ body {
 }
 @media (prefers-reduced-motion: reduce) {
   .board-viewport::before, .board-viewport::after { transition: none; }
-}
-@media (prefers-reduced-transparency: reduce) {
-  .board-viewport::before, .board-viewport::after {
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-  }
 }
 
 /* Tipografia editorial */

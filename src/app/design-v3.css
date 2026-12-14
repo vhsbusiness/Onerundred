@@ -12,6 +12,12 @@
 :root[data-design="v3"] .design-v3-only { display: flex !important; }
 :root[data-design="v3"] body {
   font-family: var(--font-sans);
+  background-image: none;
+}
+/* Fundo fixo em sua própria camada: background-attachment: fixed no body
+   invalida a pintura da página ao rolar atrás das superfícies de vidro. */
+:root[data-design="v3"] body::before {
+  opacity: 1;
   background-image:
     radial-gradient(var(--studio-dots) 1px, transparent 1.2px),
     radial-gradient(1100px 560px at 8% -12%, var(--glow-a), transparent 62%),
@@ -19,7 +25,6 @@
     radial-gradient(800px 520px at 52% 112%, var(--glow-c), transparent 60%);
   background-size: 22px 22px, auto, auto, auto;
   background-repeat: repeat, no-repeat, no-repeat, no-repeat;
-  background-attachment: fixed;
 }
 :root[data-design="v3"] h1,
 :root[data-design="v3"] h2,
@@ -198,8 +203,8 @@
   }
   :root[data-design="v3"] :is(.btn, button.pill) {
     background-color: var(--control-glass);
-    -webkit-backdrop-filter: blur(10px) saturate(115%);
-    backdrop-filter: blur(10px) saturate(115%);
+    /* Reflexo, borda e preenchimento mantêm o vidro sem um filtro por botão.
+       Listas roláveis podem conter centenas deles; o blur fica nas superfícies. */
   }
   :root[data-design="v3"] .btn:hover:not(:disabled) { background-color: color-mix(in srgb, var(--control-glass) 82%, var(--color-fill-2)); }
   :root[data-design="v3"] .btn.btn-primary:hover:not(:disabled) { background-color: var(--color-orange); }
