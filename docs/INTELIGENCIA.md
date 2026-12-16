@@ -70,9 +70,10 @@ duas pastas: `prisma/migrations` (Postgres, aplicadas no deploy) e `prisma/migra
 | `DATABASE_URL` | `file:./prisma/dev.db` (dev) ou `postgresql://…` (Railway). Precisa existir no build (gera o client certo). |
 | `TZ` | `America/Sao_Paulo` em produção: "hoje" é calculado no fuso do servidor. |
 | `OPENAI_API_KEY` | Liga a IA. Sem ela o app funciona e o card avisa que a IA está desativada. Nunca vai para o código ou git. |
-| `OPENAI_MODEL` | Padrão `gpt-5-mini`. Modelos `gpt-5*`/`o*` recebem `reasoning_effort: low` e não aceitam `temperature`. |
+| `OPENAI_MODEL` | Padrão `gpt-6.1-terra`. |
+| `OPENAI_FALLBACK_MODEL` | Padrão `gpt-6-luna`. Uma tentativa se o modelo ficar indisponível. |
 | `OPENAI_IMPORT_MODEL` | Modelo com visão para importar prints (cai em `OPENAI_MODEL`). |
-| `AI_PRICE_INPUT_PER_M`, `AI_PRICE_OUTPUT_PER_M` | Preço por milhão de tokens para o custo estimado no Admin (padrão 0,25 e 2 USD). |
+| `AI_PRICE_INPUT_PER_M`, `AI_PRICE_OUTPUT_PER_M` | Preço por milhão de tokens do modelo principal no Admin. |
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Push. Gere com `npx web-push generate-vapid-keys`. |
 | `CRON_SECRET` | Permite disparar `POST /api/notificacoes/tick` por um cron externo (`Authorization: Bearer`). |
 | `DISABLE_NOTIFICATION_SCHEDULER=1` | Desliga o agendador interno. |
@@ -284,7 +285,7 @@ PWA: `manifest.webmanifest`, ícones em `public/icons`, "Adicionar à tela inici
 
 ## 8. IA (OpenAI) — `src/lib/ai.ts`
 
-- Modelo `OPENAI_MODEL` (padrão `gpt-5-mini`); chamadas com `response_format: json_schema` estrito e `reasoning_effort: low` quando o modelo é gpt-5/o*. Cada chamada grava `AiUsage` (tokens) para o custo no Admin (preço padrão 0,25 / 2 USD por milhão).
+- A camada `src/lib/ai-models.ts` usa `OPENAI_MODEL` e aceita `OPENAI_IMPORT_MODEL` nas importações. As chamadas usam `json_schema` estrito e esforço baixo para GPT-6, GPT-5 e a série o. O Admin estima o custo com base no modelo registrado em `AiUsage`.
 - **Análise do dia** (`GET/POST /api/ai/insight`, opcional `?dia=`): payload com período de observação, agora, dia analisado, meta diária, planejado/trabalhado, sessão ativa, notas de hoje/semana/mês, sequência de dias na meta, **metas do usuário** (sono, deitar, acordar, lazer, trabalho/dia, performance alvo), contagens, tarefas de hoje (com "realocada"), tarefas futuras, histórico de 14 dias, minutos trabalhados por dia, histogramas de horas com sessão e com foco, metas/projetos (com "ontem marcado"), lazer (hoje, semana, média 7 dias, por atividade, por dia, em andamento), sono (noites, médias, últimas 7 noites) e a memória anterior. Devolve score, headline, assessment, suggestions, nextTasks (ids de tarefas abertas de hoje, até 3), schedule (startWork, stopWork, breakAt, sleepAt, wakeAt, note) e memorySummary (até 1200 caracteres, reescrita por completo). Limite: 12 gerações por dia por usuário (contando qualquer dia analisado).
 - **Período de observação**: a IA só opina numa dimensão depois de N dias com dados (tarefas 3, trabalho 3, sono 7 noites, lazer 7; ajustáveis no Admin; 0 desliga). Tarefas e trabalho liberam a análise completa; sono e lazer fora das conclusões enquanto não prontos. Tipos de notificação que dependem da IA (`longWork`, `weekly`, `balance`) só podem ser ligados depois disso.
 - Regras do prompt: pt-BR direto, sem bajulação; nota reflete prioridades; horários partem dos padrões reais; lazer não é inimigo; metas/projetos lembradas quando "ontem" está pendente; compara números reais com as metas do usuário e diz se está dentro ou fora; memória guarda padrões, não detalhes do dia.

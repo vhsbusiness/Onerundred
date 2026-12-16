@@ -1,6 +1,6 @@
 import { getDayActivities } from "./ai-day-activities";
 import { workedMs, workIntervals } from "./work-breaks";
-import OpenAI from "openai";
+import { aiCompletion } from "./ai-models";
 import { subDays } from "date-fns";
 import { prisma } from "./db";
 import { ApiError } from "./errors";
@@ -30,16 +30,6 @@ export const MAX_GENERATIONS_PER_DAY = 12;
 
 export function aiEnabled(): boolean {
   return Boolean(process.env.OPENAI_API_KEY?.trim());
-}
-
-function modelName(): string {
-  return process.env.OPENAI_MODEL?.trim() || "gpt-5-mini";
-}
-
-let client: OpenAI | null = null;
-function openai(): OpenAI {
-  if (!client) client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
-  return client;
 }
 
 /* ───────────── Período de observação ───────────── */
@@ -389,12 +379,7 @@ export async function generateInsight(userId: string, day: string = todayKey()):
   }
   const { payload, activitySummary } = await buildContext(userId, observation, day);
   const retro = day !== todayKey();
-  const model = modelName();
-  const supportsReasoning = /^(gpt-5|o\d)/.test(model);
-
-  const completion = await openai().chat.completions.create({
-    model,
-    ...(supportsReasoning ? { reasoning_effort: "low" as const } : {}),
+  const { completion, model } = await aiCompletion({
     messages: [
       { role: "system", content: SYSTEM_PROMPT },
       {
@@ -532,10 +517,7 @@ export async function analyzeWorkSession(userId: string, sessionId: string): Pro
     trabalhadoNoDiaMin: Math.round(work.workedMs / 60000),
   };
 
-  const model = modelName();
-  const completion = await openai().chat.completions.create({
-    model,
-    ...(/^(gpt-5|o\d)/.test(model) ? { reasoning_effort: "low" as const } : {}),
+  const { completion, model } = await aiCompletion({
     messages: [
       { role: "system", content: SESSION_SYSTEM_PROMPT },
       { role: "user", content: `Dados da sessão em JSON:\n${JSON.stringify(payload)}` },
@@ -605,10 +587,7 @@ export async function organizeListByImportance(userId: string, listId: string): 
     atrasada: isOverdue({ completedAt: null, scheduledFor: c.scheduledFor, listPriority: list.priority, listKind: list.kind }, today),
   }));
 
-  const model = modelName();
-  const completion = await openai().chat.completions.create({
-    model,
-    ...(/^(gpt-5|o\d)/.test(model) ? { reasoning_effort: "low" as const } : {}),
+  const { completion, model } = await aiCompletion({
     messages: [
       { role: "system", content: SORT_SYSTEM_PROMPT },
       { role: "user", content: `Hoje é ${today}. Lista "${list.name}" (prioridade da lista: ${PRIORITY_LABEL[asPriority(list.priority)]}).\nTarefas em JSON:\n${JSON.stringify(payload)}` },

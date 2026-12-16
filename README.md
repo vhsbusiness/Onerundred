@@ -60,7 +60,7 @@ source ~/.nvm/nvm.sh
 - **Admin** (`/admin`): painel do administrador (primeiro usuário cadastrado),
   com gasto de IA por usuário (chamadas, tokens e custo estimado em dólares,
   total e últimos 30 dias; preços por milhão de tokens ajustáveis em
-  `AI_PRICE_INPUT_PER_M` e `AI_PRICE_OUTPUT_PER_M`, padrão do gpt-5-mini).
+  `AI_PRICE_INPUT_PER_M` e `AI_PRICE_OUTPUT_PER_M`, para o modelo principal).
 
 ## Confirmações
 
@@ -179,7 +179,7 @@ marca o que já existe no quadro e cria só o que falta, com prioridade e tipo d
 lista inferidos. Tarefas já concluídas no print são opcionais. Rota
 `POST/PUT /api/boards/[id]/importar`; código em `src/lib/import.ts`.
 
-Com `OPENAI_API_KEY` definida (e `OPENAI_MODEL`, padrão `gpt-5-mini`), o dashboard
+Com `OPENAI_API_KEY` definida (e `OPENAI_MODEL`, padrão `gpt-6.1-terra`), o dashboard
 ganha o card **Análise do dia**: a IA lê as tarefas de hoje (prioridade, lista,
 estimativa, tempo cronometrado, atrasos), as sessões de trabalho, o histórico de
 14 dias e a distribuição de horários, e devolve nota explicada, sugestões, a ordem
@@ -216,7 +216,7 @@ IA está desativada e o resto do app funciona normalmente.
      Postgres; use o nome que o Railway deu ao banco). Ela precisa existir já
      no **build**, porque é ela que faz o `prisma generate` gerar o client
      Postgres.
-   - `OPENAI_API_KEY` e `OPENAI_MODEL` (opcional, padrão `gpt-5-mini`) para a IA.
+   - `OPENAI_API_KEY` e `OPENAI_MODEL` (opcional, padrão `gpt-6.1-terra`) para a IA.
    - `TZ` = `America/Sao_Paulo` (o dia "de hoje" das tarefas usa o fuso do
      servidor; o Railway roda em UTC).
 5. Aba **Settings → Networking → Generate Domain** para ter uma URL pública.

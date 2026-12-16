@@ -1,4 +1,4 @@
-import OpenAI from "openai";
+import { aiCompletion } from "./ai-models";
 import { ApiError } from "./errors";
 import { prisma } from "./db";
 import { documentDataUrl } from "./document-upload";
@@ -39,11 +39,7 @@ export async function readStatementImage(userId: string, bytes: Buffer, mime: st
       503,
       "A leitura de imagens e PDFs por IA está indisponível. Você também pode importar um OFX ou CSV.",
     );
-  const model = process.env.OPENAI_IMPORT_MODEL?.trim() || process.env.OPENAI_MODEL?.trim() || "gpt-5-mini";
-  const answer = await new OpenAI().chat.completions.create({
-    model,
-    store: false,
-    ...(/^(gpt-5|o\d)/.test(model) ? { reasoning_effort: "low" as const } : {}),
+  const { completion: answer, model } = await aiCompletion({
     messages: [
       {
         role: "system",
@@ -67,7 +63,7 @@ export async function readStatementImage(userId: string, bytes: Buffer, mime: st
       },
     ],
     response_format: { type: "json_schema", json_schema: { name: "extrato_bancario", strict: true, schema } },
-  });
+  }, "import");
   await prisma.aiUsage.create({
     data: {
       userId,

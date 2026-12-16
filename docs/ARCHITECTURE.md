@@ -106,7 +106,7 @@ src/lib/types.ts          todos os DTOs (CardDTO, ListDTO, BoardDTO, DashboardDT
 
 | Integração | Onde | Como |
 |---|---|---|
-| OpenAI | `src/lib/ai.ts`, `src/lib/import.ts` | `OPENAI_API_KEY`, `OPENAI_MODEL` (padrão `gpt-5-mini`), `OPENAI_IMPORT_MODEL`. Sem chave, a IA fica desativada e o resto funciona. Uso gravado em `AiUsage` (custo estimado com `AI_PRICE_*`). |
+| OpenAI | `src/lib/ai-models.ts` | `OPENAI_API_KEY`, `OPENAI_MODEL` (padrão `gpt-6.1-terra`), `OPENAI_IMPORT_MODEL`, `OPENAI_FALLBACK_MODEL` (padrão `gpt-6-luna`). Sem chave, a IA fica desativada e o resto funciona. Uso gravado em `AiUsage` (custo estimado com `AI_PRICE_*`). |
 | Web Push | `src/lib/notifications.ts`, `public/sw.js`, `src/instrumentation.ts` | `VAPID_PUBLIC_KEY`/`PRIVATE_KEY`/`SUBJECT`. Agendador interno (5 min) ou cron externo em `POST /api/notificacoes/tick` com `CRON_SECRET`. |
 | Railway | `railway.json` | Build `npm run build`, start `npm run start` (migrate deploy + next start). Deploy automático a cada push em `main`. |
 | GitHub | `origin` | `git@github.com:vhsbusiness/Onerundred.git`. |

@@ -26,9 +26,10 @@ Variáveis de ambiente (nomes apenas; valores ficam no `.env` local e nas Variab
 | `DATABASE_URL` | sim | `file:…` (SQLite dev) ou `postgresql://…` (produção). Precisa existir no build. |
 | `TZ` | produção | `America/Sao_Paulo`; "hoje" usa o fuso do servidor (Railway é UTC). |
 | `OPENAI_API_KEY` | não | Liga a IA. |
-| `OPENAI_MODEL` | não | Padrão `gpt-5-mini`. |
-| `OPENAI_IMPORT_MODEL` | não | Modelo com visão para importar prints. |
-| `AI_PRICE_INPUT_PER_M`, `AI_PRICE_OUTPUT_PER_M` | não | Preços para o custo estimado no Admin. |
+| `OPENAI_MODEL` | não | Padrão `gpt-6.1-terra`. |
+| `OPENAI_FALLBACK_MODEL` | não | Padrão `gpt-6-luna`. Uma tentativa se o provedor indicar que o modelo está indisponível. |
+| `OPENAI_IMPORT_MODEL` | não | Modelo para imagens e PDFs. Por padrão usa `OPENAI_MODEL`. |
+| `AI_PRICE_INPUT_PER_M`, `AI_PRICE_OUTPUT_PER_M` | não | Preços do modelo principal em USD por milhão de tokens. O Admin estima cada modelo separadamente. |
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | não | Push (`npx web-push generate-vapid-keys`). |
 | `CRON_SECRET` | não | Autoriza `POST /api/notificacoes/tick` externo. |
 | `DISABLE_NOTIFICATION_SCHEDULER` | não | `1` desliga o agendador interno. |

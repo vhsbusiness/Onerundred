@@ -1,3 +1,4 @@
+import { estimateCostUsd } from "./ai-models";
 import { totalWorkedMs } from "./work-breaks";
 import { prisma } from "./db";
 import { ApiError } from "./errors";
@@ -39,20 +40,12 @@ export async function updateAppSettings(data: Partial<AppSettingsDTO>): Promise<
   return getAppSettings();
 }
 
-/** Preço por milhão de tokens (padrão: gpt-5-mini). Ajustável por env. */
-const PRICE_IN = Number(process.env.AI_PRICE_INPUT_PER_M ?? 0.25);
-const PRICE_OUT = Number(process.env.AI_PRICE_OUTPUT_PER_M ?? 2);
-
-export function estimateCostUsd(promptTokens: number, completionTokens: number): number {
-  return (promptTokens / 1e6) * PRICE_IN + (completionTokens / 1e6) * PRICE_OUT;
-}
-
 async function aiUsageByUser() {
   const since30 = new Date(Date.now() - 30 * 86400000);
   const [all, recent] = await Promise.all([
-    prisma.aiUsage.groupBy({ by: ["userId"], _count: { _all: true }, _sum: { promptTokens: true, completionTokens: true } }),
+    prisma.aiUsage.groupBy({ by: ["userId", "model"], _count: { _all: true }, _sum: { promptTokens: true, completionTokens: true } }),
     prisma.aiUsage.groupBy({
-      by: ["userId"],
+      by: ["userId", "model"],
       where: { createdAt: { gte: since30 } },
       _count: { _all: true },
       _sum: { promptTokens: true, completionTokens: true },
@@ -62,13 +55,18 @@ async function aiUsageByUser() {
   for (const r of all) {
     const p = r._sum.promptTokens ?? 0;
     const c = r._sum.completionTokens ?? 0;
-    map.set(r.userId, { calls: r._count._all, calls30: 0, promptTokens: p, completionTokens: c, costUsd: estimateCostUsd(p, c), costUsd30: 0 });
+    const cur = map.get(r.userId) ?? { ...EMPTY_AI };
+    cur.calls += r._count._all;
+    cur.promptTokens += p;
+    cur.completionTokens += c;
+    cur.costUsd += estimateCostUsd(r.model, p, c);
+    map.set(r.userId, cur);
   }
   for (const r of recent) {
     const cur = map.get(r.userId);
     if (!cur) continue;
-    cur.calls30 = r._count._all;
-    cur.costUsd30 = estimateCostUsd(r._sum.promptTokens ?? 0, r._sum.completionTokens ?? 0);
+    cur.calls30 += r._count._all;
+    cur.costUsd30 += estimateCostUsd(r.model, r._sum.promptTokens ?? 0, r._sum.completionTokens ?? 0);
   }
   return map;
 }
@@ -110,14 +108,15 @@ export async function getOverview(): Promise<AdminOverview> {
     prisma.card.count({ where: { completedAt: null, archivedAt: null, list: { board: { type: "tasks" } } } }),
   ]);
   const since30 = new Date(Date.now() - 30 * 86400000);
-  const usage30 = await prisma.aiUsage.aggregate({
+  const usage30 = await prisma.aiUsage.groupBy({
+    by: ["model"],
     where: { createdAt: { gte: since30 } },
     _count: { _all: true },
     _sum: { promptTokens: true, completionTokens: true },
   });
   return {
-    aiCostUsd30: estimateCostUsd(usage30._sum.promptTokens ?? 0, usage30._sum.completionTokens ?? 0),
-    aiCalls30: usage30._count._all,
+    aiCostUsd30: usage30.reduce((sum, r) => sum + estimateCostUsd(r.model, r._sum.promptTokens ?? 0, r._sum.completionTokens ?? 0), 0),
+    aiCalls30: usage30.reduce((sum, r) => sum + r._count._all, 0),
     users,
     activeToday,
     newThisWeek,

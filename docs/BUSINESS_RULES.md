@@ -94,8 +94,9 @@ Roda em leituras relevantes, no máximo uma vez por minuto por instância e semp
 - Período de observação: dimensões precisam de N dias com dados (padrão tarefas 3, trabalho 3, sono 7 noites, lazer 7; `AppSetting`, 0 desliga). Tarefas + trabalho prontos liberam a análise completa; sono e lazer ficam fora das conclusões até ficarem prontos.
 - A memória de hábitos (`AiMemory.summary`, até 1200 caracteres) é reescrita por completo a cada análise e entra na seguinte.
 - A IA recebe as metas do usuário e deve dizer se ele está dentro ou fora de cada uma; metas `null` não são inventadas.
-- Modelos gpt-5/o* recebem `reasoning_effort: low`, nunca `temperature`.
-- Custo estimado: `AI_PRICE_INPUT_PER_M` (padrão 0,25 USD) e `AI_PRICE_OUTPUT_PER_M` (padrão 2 USD) por milhão de tokens.
+- O GPT-6.1 Terra atende as análises e importações. As famílias GPT-6, GPT-5 e o recebem `reasoning_effort: low`.
+- Se o provedor indicar modelo inexistente ou indisponível, o app tenta uma vez com o GPT-6 Luna. Falhas de autenticação, saldo e validação de conteúdo não acionam essa troca.
+- O Admin estima custos em USD por milhão de tokens de entrada e saída, respectivamente. Terra usa 1 e 5, Luna usa 0,10 e 0,50 e o histórico do GPT-5 mini mantém 0,25 e 2. `AI_PRICE_INPUT_PER_M` e `AI_PRICE_OUTPUT_PER_M` personalizam o preço do modelo principal.
 - Importar prints: até 8 imagens, cada uma ≤ 6 MiB em base64; listas com o mesmo nome se fundem; tarefas duplicadas descartadas; só cria o que não existe.
 
 ## 11. Notificações (`src/lib/notifications.ts`)

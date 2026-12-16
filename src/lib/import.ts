@@ -1,4 +1,4 @@
-import OpenAI from "openai";
+import { aiCompletion } from "./ai-models";
 import { prisma } from "./db";
 import { ApiError } from "./errors";
 import { aiEnabled } from "./ai";
@@ -13,10 +13,6 @@ import type { ImportPlan, ImportPlanCard, ImportPlanList, ListKind } from "./typ
  */
 
 export const MAX_IMPORT_IMAGE_CHARS = 6 * 1024 * 1024; // ~4,5 MB de imagem em base64
-
-function modelName(): string {
-  return process.env.OPENAI_IMPORT_MODEL?.trim() || process.env.OPENAI_MODEL?.trim() || "gpt-5-mini";
-}
 
 const extractionSchema = {
   type: "object",
@@ -75,11 +71,7 @@ export async function readBoardScreens(images: string[], system: string, prompt:
     if (image.length > MAX_IMPORT_IMAGE_CHARS) throw new ApiError(400, "Imagem grande demais");
 
   }
-  const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
-  const model = modelName();
-  const completion = await client.chat.completions.create({
-    model,
-    ...(/^(gpt-5|o\d)/.test(model) ? { reasoning_effort: "low" as const } : {}),
+  const { completion, model } = await aiCompletion({
     messages: [
       { role: "system", content: system },
       {
@@ -91,7 +83,7 @@ export async function readBoardScreens(images: string[], system: string, prompt:
       },
     ],
     response_format: { type: "json_schema", json_schema: { name: "quadro", strict: true, schema } },
-  });
+  }, "import");
   if (userId) {
     await prisma.aiUsage.create({
       data: {

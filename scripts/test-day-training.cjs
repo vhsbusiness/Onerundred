@@ -38,12 +38,22 @@ function load(file) {
 }
 
 let sent;
-class FakeOpenAI { chat = { completions: { create: async input => {
+const attempts = [], failures = [];
+class FakeOpenAI {
+ static APIError = class extends Error {
+  constructor(status,code) { super(code); this.status=status; this.code=code; }
+ };
+ chat = { completions: { create: async input => {
   sent = input;
+  attempts.push(input.model);
+  if (failures.length) throw failures.shift();
   return {choices:[{message:{content:JSON.stringify({score:75, headline:'Treino e rotina registrados', assessment:'Resumo simulado para testar o fluxo.', suggestions:[], nextTasks:[], schedule:{startWork:'',stopWork:'',breakAt:[],sleepAt:'',wakeAt:'',note:''}, memorySummary:'Histórico de teste', activitySummary:[{label:'injetado',value:'não aceitar'}]})}}]};
 }}}; }
 const { prisma } = load(path.join(root, 'src/lib/db.ts'));
 const ai = load(path.join(root, 'src/lib/ai.ts'));
+const { aiCompletion, estimateCostUsd } = load(path.join(root, 'src/lib/ai-models.ts'));
+const { getOverview, listUsers } = load(path.join(root, 'src/lib/admin.ts'));
+for (const k of ['OPENAI_MODEL','OPENAI_IMPORT_MODEL','OPENAI_FALLBACK_MODEL','AI_PRICE_INPUT_PER_M','AI_PRICE_OUTPUT_PER_M']) delete process.env[k];
 const { getDayActivities } = load(path.join(root, 'src/lib/ai-day-activities.ts'));
 const training = load(path.join(root, 'src/lib/training.ts'));
 const { restoreTrainingSession, emptyTrainingSession } = load(path.join(root, 'src/lib/training-session.ts'));
@@ -100,9 +110,71 @@ test('analysis receives activity evidence and stores trusted summary, without ch
  const observation=await ai.getObservation(a.id),context=await ai.buildContext(a.id,observation,day);
  assert.equal(context.payload.trabalhadoHojeMin,0);assert.equal(context.payload.tarefasDeHoje.length,0);assert.equal(context.payload.atividadesDoDia.treinos.length,1);
  const result=await ai.generateInsight(a.id,day);
+ assert.equal(result.model,'gpt-6.1-terra');
+ assert.equal(sent.reasoning_effort,'low');
+ assert.equal(sent.store,false);
  assert(sent.messages[1].content.includes('exerciciosRealizados'));assert(sent.messages[0].content.includes('Não diga que o usuário não fez nada'));
  assert(result.activitySummary.some(s=>s.label==='Treinos'));assert(!result.activitySummary.some(s=>s.label==='injetado'));
  assert.deepEqual((await ai.getAiStatus(a.id,day)).insight.activitySummary,result.activitySummary);
+});
+
+test('retired aliases, import override and single fallback preserve the model and usage',async t=>{
+ const keys=['OPENAI_MODEL','OPENAI_IMPORT_MODEL','OPENAI_FALLBACK_MODEL'];
+ t.after(()=>{ for(const k of keys) delete process.env[k]; failures.length=0; });
+ process.env.OPENAI_MODEL='gpt-5-mini-2025-08-07';
+ process.env.OPENAI_IMPORT_MODEL='gpt-5-mini';
+ const request={messages:[{role:'user',content:'Teste'}]};
+ assert.equal((await aiCompletion(request,'import')).model,'gpt-6.1-terra');
+ process.env.OPENAI_IMPORT_MODEL='vision-test';
+ assert.equal((await aiCompletion(request,'import')).model,'vision-test');
+ assert.equal(sent.reasoning_effort,undefined);
+ const a=await user();
+ attempts.length=0;
+ failures.push(new FakeOpenAI.APIError(404,'model_not_found'));
+ const result=await ai.generateInsight(a.id,day);
+ assert.deepEqual(attempts,['gpt-6.1-terra','gpt-6-luna']);
+ assert.equal(result.model,'gpt-6-luna');
+ assert.equal(sent.reasoning_effort,'low');
+ assert.deepEqual((await prisma.aiUsage.findMany({where:{userId:a.id}})).map(row=>row.model),['gpt-6-luna']);
+ for (const [status,code] of [[429,'insufficient_quota'],[401,'invalid_api_key'],[400,'invalid_json_schema'],[404,'file_not_found']]) {
+  attempts.length=0;
+  const error=new FakeOpenAI.APIError(status,code);
+  failures.push(error);
+  await assert.rejects(aiCompletion(request),err=>err===error);
+  assert.equal(attempts.length,1);
+ }
+ attempts.length=0;
+ process.env.OPENAI_FALLBACK_MODEL='vision-test';
+ const missing=new FakeOpenAI.APIError(404,'model_not_found');
+ failures.push(missing,missing);
+ await assert.rejects(aiCompletion(request),err=>err===missing);
+ assert.deepEqual(attempts,['gpt-6.1-terra','vision-test']);
+ attempts.length=0;
+ failures.push(missing);
+ await assert.rejects(aiCompletion(request,'import'),err=>err===missing);
+ assert.deepEqual(attempts,['vision-test']);
+});
+
+test('admin totals combine models without repricing historical usage or counting old calls in 30 days',async t=>{
+ const a=await user(), before=await getOverview();
+ const usage={userId:a.id,kind:'insight',promptTokens:1000000,completionTokens:1000000,createdAt:new Date()};
+ await prisma.aiUsage.createMany({data:[
+  {...usage,model:'gpt-5-mini-2025-08-07',createdAt:new Date(old+'T12:00:00Z')},
+  {...usage,model:'gpt-6.1-terra-2026-10-01'},
+  {...usage,model:'gpt-6-luna'},
+ ]});
+ const after=await getOverview();
+ const stats=(await listUsers()).find(u=>u.id===a.id).ai;
+ assert.equal(stats.calls,3); assert.equal(stats.calls30,2);
+ assert.equal(stats.promptTokens,3000000); assert.equal(stats.completionTokens,3000000);
+ assert.equal(stats.costUsd,8.85); assert.equal(stats.costUsd30,6.6);
+ assert.equal(after.aiCalls30-before.aiCalls30,2);
+ assert.equal(after.aiCostUsd30-before.aiCostUsd30,6.6);
+ t.after(()=>{delete process.env.AI_PRICE_INPUT_PER_M});
+ process.env.AI_PRICE_INPUT_PER_M='3';
+ assert.equal(estimateCostUsd('gpt-6.1-terra',1000000,0),3);
+ assert.equal(estimateCostUsd('gpt-5-mini',1000000,0),0.25);
+ assert.equal(estimateCostUsd('gpt-6-luna',1000000,0),0.1);
 });
 
 test('retrospective uses the selected day for sleep, leisure, workouts and overnight work',async()=>{
