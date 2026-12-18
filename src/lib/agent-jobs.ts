@@ -7,7 +7,7 @@ import { shortText } from "./organizer-input";
 import { boardAccess, ensureDefaultBoard, MAX_CARD_IMAGES, MAX_CARD_IMAGE_CHARS } from "./repo";
 import { mindBranchIds } from "./mind-tree";
 import { todayKey } from "./time";
-import type { AgentDetail, AgentStatus } from "./agent-types";
+import { validColorPlan, type AgentDetail, type AgentStatus } from "./agent-types";
 import type { ListKind } from "./types";
 
 type Tx = Prisma.TransactionClient;
@@ -50,13 +50,18 @@ export async function agentDetail(userId: string, id: string): Promise<AgentDeta
   if (!card) throw new ApiError(404, "Demanda não encontrada.");
   const boards = await destinations(userId);
   const job = card.agent;
-  const { title, country, version, gender, giftId }: Offer = job?.options
+  const { title, country, version, gender, giftId, reusedFrom, colors }: Offer = job?.options
     ? JSON.parse(job.options)
     : {
         ...parseOffer(card.title, card.description),
         giftId: "",
       };
-  const offer = { title, country, version, gender, giftId: card.images.some((img) => img.id === giftId) ? giftId : "" };
+  const ids = card.images.map((image) => image.id);
+  const offer = {
+    title, country, version, gender, giftId: ids.includes(giftId) ? giftId : "",
+    ...(reusedFrom && { reusedFrom }),
+    ...(validColorPlan(colors, ids, giftId) && { colors }),
+  };
   return {
     configured: easefyConfigured(),
     offer,
@@ -93,7 +98,7 @@ export async function changeJob(
   await tx.agentJob.update({ where: { cardId }, data: { ...data, status, message, events: { create: { message } } } });
 }
 
-function readOffer(body: Input): Offer {
+export function readOffer(body: Input): Offer {
   const field = (key: string, max: number) => {
     const value = body[key] ?? "";
     if (typeof value !== "string" || value.length > max) throw new ApiError(400, "Dados da oferta inválidos.");
@@ -188,7 +193,15 @@ export async function editJob(userId: string, cardId: string, body: Input) {
       await changeJob(tx, cardId, "draft", "Etapa desvinculada.");
     } else if (action === "check" || action === "run") {
       const offer = readOffer(body);
+      // Only the reuse endpoint records provenance. Never trust a source supplied by the client.
+      if (job.options) offer.reusedFrom = JSON.parse(job.options).reusedFrom;
       const ids = job.card.images.map((i) => i.id);
+      if (body.colors !== undefined) {
+        if (!validColorPlan(body.colors, ids, offer.giftId))
+          throw new ApiError(409, "As fotos mudaram. Confira o brinde e a ordem das cores.");
+        const { order, avatar, detail } = body.colors;
+        offer.colors = { order, avatar, detail };
+      }
       if (
         action === "run" &&
         (!Array.isArray(body.imageIds) || JSON.stringify([...body.imageIds].sort()) !== JSON.stringify(ids.sort()))

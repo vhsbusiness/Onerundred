@@ -1,68 +1,69 @@
 "use client";
 
-import Link from "next/link";
-import { Activity, ArrowUpRight, ChevronRight, LayoutList, SquareKanban, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import dynamic from "next/dynamic";
+import { Activity, ChevronRight, LayoutList, SquareKanban, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Modal } from "@/components/ui/Modal";
 import { AGENT_LABEL, type AgentOverview } from "@/lib/agent-types";
 import { http } from "@/lib/client";
 import AgentOrbit from "./AgentOrbit";
 import "./AgentCenter.css";
 
-export default function AgentCenter({ initial }: { initial: AgentOverview }) {
+const BoardView = dynamic(() => import("@/components/board/BoardView").then((mod) => mod.BoardView), {
+  loading: () => <p role="status" className="text-sm text-ink-2">Abrindo quadro…</p>,
+});
+
+export default function AgentCenter({ initial, viewerId }: { initial: AgentOverview; viewerId: string }) {
   const [data, setData] = useState(initial);
   const [offline, setOffline] = useState(false);
   const [pulse, setPulse] = useState(0);
   const [checking, setChecking] = useState(false);
-  async function checkQueue() {
-    if (checking) return;
-    setChecking(true);
-    try {
-      const next = await http.get<AgentOverview>("/api/agentes");
-      setData(next);
-      setOffline(false);
-      setPulse((n) => n + 1);
-    } catch {
-      setOffline(true);
-    } finally {
-      setChecking(false);
-    }
-  }
+  const [board, setBoard] = useState<{ cardId?: string } | null>(null);
   const [tab, setTab] = useState<"tasks" | "events">("tasks");
   const dialog = useRef<HTMLDialogElement>(null);
   const last = useRef(initial.events[0]?.id);
+  const sequence = useRef(0);
+  const refresh = useCallback(async (manual = false) => {
+    const request = ++sequence.current;
+    if (manual) setChecking(true);
+    try {
+      const next = await http.get<AgentOverview>("/api/agentes");
+      if (request !== sequence.current) return;
+      const count = next.events.findIndex((event) => event.id === last.current);
+      const updates = next.events.length && count !== 0 ? (count > 0 ? count : next.events.length) : 0;
+      if (updates || manual) setPulse((n) => n + (updates || 1));
+      last.current = next.events[0]?.id;
+      setData(next);
+      setOffline(false);
+    } catch {
+      if (request === sequence.current) setOffline(true);
+    } finally {
+      if (manual) setChecking(false);
+    }
+  }, []);
   useEffect(() => {
-    let alive = true;
     let busy = false;
-    const refresh = async () => {
+    const poll = async () => {
       if (document.hidden || busy) return;
       busy = true;
-      try {
-        const next = await http.get<AgentOverview>("/api/agentes");
-        if (!alive) return;
-        const count = next.events.findIndex((event) => event.id === last.current);
-        if (next.events.length && count !== 0) setPulse((n) => n + (count > 0 ? count : next.events.length));
-        last.current = next.events[0]?.id;
-        setData(next);
-        setOffline(false);
-      } catch {
-        if (alive) setOffline(true);
-      } finally {
-        busy = false;
-      }
+      await refresh();
+      busy = false;
     };
-    const interval = setInterval(refresh, 3500);
-    document.addEventListener("visibilitychange", refresh);
+    const interval = setInterval(poll, 3500);
+    document.addEventListener("visibilitychange", poll);
     return () => {
-      alive = false;
       clearInterval(interval);
-      document.removeEventListener("visibilitychange", refresh);
+      document.removeEventListener("visibilitychange", poll);
     };
-  }, []);
+  }, [refresh]);
   const show = (view: "tasks" | "events") => {
     setTab(view);
     dialog.current?.showModal();
   };
-  const board = "/quadros/" + data.boardId;
+  function openBoard(cardId?: string) {
+    dialog.current?.close();
+    setBoard({ cardId });
+  }
   const summary = (["running", "waiting", "queued", "uncertain", "error"] as const).find((k) =>
     data.tasks.some((c) => c.status === k),
   );
@@ -73,18 +74,17 @@ export default function AgentCenter({ initial }: { initial: AgentOverview }) {
     <section className="agent-center-center">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Agentes</h1>
-        <Link className="btn btn-primary gap-2" href={board}>
+        <button className="btn btn-primary gap-2" aria-haspopup="dialog" onClick={() => openBoard()}>
           <SquareKanban size={16} />
           Abrir quadro
-          <ArrowUpRight size={15} />
-        </Link>
+        </button>
       </header>
       <div className="agent-center-scene">
         <AgentOrbit pulse={pulse} status={state} onSelect={() => show("tasks")} />
         <button
           type="button"
           className="agent-center-query"
-          onClick={checkQueue}
+          onClick={() => void refresh(true)}
           disabled={checking}
           title="Consultar fila do agente"
           aria-label={"Consultar fila do agente. " + state}
@@ -148,35 +148,50 @@ export default function AgentCenter({ initial }: { initial: AgentOverview }) {
             {tab === "tasks" ? (
               data.tasks.length ? (
                 data.tasks.map((t) => (
-                  <Link key={t.id} className="agent-center-row" href={board + "?card=" + t.id}>
+                  <button key={t.id} className="agent-center-row" onClick={() => openBoard(t.id)}>
                     <span>{t.title}</span>
                     <small>
                       {AGENT_LABEL[t.status]}
                       {t.message ? " · " + t.message : ""}
                     </small>
-                  </Link>
+                  </button>
                 ))
               ) : (
                 <p className="text-sm">Abra o quadro e adicione uma tarefa à lista principal ou secundária.</p>
               )
             ) : data.events.length ? (
               data.events.map((e) => (
-                <Link key={e.id} className="agent-center-row" href={board + "?card=" + e.cardId}>
+                <button key={e.id} className="agent-center-row" onClick={() => openBoard(e.cardId)}>
                   <span>{e.message}</span>
                   <small>
                     {e.title} · {new Date(e.at).toLocaleString("pt-BR")}
                   </small>
-                </Link>
+                </button>
               ))
             ) : (
               <p className="text-sm">As ações do operador aparecem aqui.</p>
             )}
           </div>
-          <Link href={board} className="btn btn-primary gap-2">
-            Abrir quadro <ArrowUpRight size={16} />
-          </Link>
+          <button className="btn btn-primary gap-2" onClick={() => openBoard()}>
+            <SquareKanban size={16} /> Abrir quadro
+          </button>
         </div>
       </dialog>
+      {board && (
+        <Modal
+          open
+          panelClassName="agent-board-popup"
+          title={<h2 className="flex items-center gap-2 text-lg font-semibold sm:text-xl">
+            <SquareKanban size={20} className="text-orange" /> Quadro de agentes
+          </h2>}
+          onClose={() => {
+            setBoard(null);
+            void refresh();
+          }}
+        >
+          <BoardView embedded viewerId={viewerId} boardId={data.boardId} initialCardId={board.cardId} />
+        </Modal>
+      )}
     </section>
   );
 }

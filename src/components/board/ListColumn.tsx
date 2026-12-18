@@ -582,7 +582,11 @@ export function ListColumn({
               onChange={(e) => setTitle(e.target.value)}
               onKeyDown={(e) => {
                 // Esc só fecha o formulário vazio; com texto digitado, nada se perde.
-                if (e.key === "Escape" && !creating && !title.trim() && pendingImages.length === 0) setAdding(false);
+                if (e.key === "Escape") {
+                  e.stopPropagation();
+                  if (!creating && !title.trim() && pendingImages.length === 0) setAdding(false);
+                }
+
               }}
               disabled={creating}
               aria-label={agents ? "Título da tarefa" : undefined}

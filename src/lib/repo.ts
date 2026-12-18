@@ -1307,19 +1307,38 @@ export async function removeChecklistItem(userId: string, cardId: string, itemId
   return getCard(cardId, userId);
 }
 
+async function editCardImages(userId: string, cardId: string, edit: (tx: Prisma.TransactionClient) => Promise<void>) {
+  const card = await ownedCard(cardId, userId, "fields");
+  if (card.list.board.type !== "agents") return edit(prisma);
+  await prisma.$transaction(async (tx) => {
+    // A mesma trava do operador. Reconfira o status depois de aguardar uma importação ou envio.
+    const lock = await tx.card.updateMany({
+      where: { id: cardId, archivedAt: null, completedAt: null, list: { board: boardAccess(userId) } },
+      data: { position: { increment: 0 } },
+    });
+    if (!lock.count) throw new ApiError(404, "Demanda aberta não encontrada");
+    const job = await tx.agentJob.findUnique({ where: { cardId }, select: { status: true } });
+    if (job && !["draft", "error"].includes(job.status))
+      throw new ApiError(409, "A demanda está protegida. Cancele o envio antes de editar.");
+    await edit(tx);
+  });
+}
+
 export async function addCardImage(userId: string, cardId: string, data: string): Promise<CardDTO> {
-  await ownedCard(cardId, userId, "fields");
   if (!/^data:image\/(jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(data)) throw new ApiError(400, "Imagem inválida");
   if (data.length > MAX_CARD_IMAGE_CHARS) throw new ApiError(400, "Imagem grande demais (máx. 500 KB)");
-  const count = await prisma.cardImage.count({ where: { cardId } });
-  if (count >= MAX_CARD_IMAGES) throw new ApiError(400, `No máximo ${MAX_CARD_IMAGES} imagens por tarefa`);
-  await prisma.cardImage.create({ data: { cardId, data } });
+  await editCardImages(userId, cardId, async (tx) => {
+    const count = await tx.cardImage.count({ where: { cardId } });
+    if (count >= MAX_CARD_IMAGES) throw new ApiError(400, `No máximo ${MAX_CARD_IMAGES} imagens por tarefa`);
+    await tx.cardImage.create({ data: { cardId, data } });
+  });
   return getCard(cardId, userId);
 }
 
 export async function removeCardImage(userId: string, cardId: string, imageId: string): Promise<CardDTO> {
-  await ownedCard(cardId, userId, "fields");
-  await prisma.cardImage.deleteMany({ where: { id: imageId, cardId } });
+  await editCardImages(userId, cardId, async (tx) => {
+    await tx.cardImage.deleteMany({ where: { id: imageId, cardId } });
+  });
   return getCard(cardId, userId);
 }
 

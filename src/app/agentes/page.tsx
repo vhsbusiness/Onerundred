@@ -6,5 +6,5 @@ export const metadata = { title: "Agentes · Onerundred" };
 
 export default async function AgentsPage() {
   const user = await requireAdminPage();
-  return <AgentCenter initial={await agentOverview(user.id)} />;
+  return <AgentCenter viewerId={user.id} initial={await agentOverview(user.id)} />;
 }

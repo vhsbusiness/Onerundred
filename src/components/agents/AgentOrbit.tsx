@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
-import { ChevronLeft, ChevronRight, Pause, Play, ShoppingBag, Sparkle } from "lucide-react";
+import { useEffect, useId, useRef, useSyncExternalStore } from "react";
+import { ChevronLeft, ChevronRight, ShoppingBag, Sparkle } from "lucide-react";
 import { globeRenderer } from "./orbit-globe";
 import "./AgentOrbit.css";
 
@@ -25,9 +25,7 @@ export default function AgentOrbit({ pulse, status, onSelect }: Props) {
   const rotate = useRef<(radians: number) => void>(() => {});
   const moved = useRef(false);
   const previous = useRef(pulse);
-  const reduced = useSyncExternalStore(listenMotion, () => matchMedia(reduceMotion).matches, () => true);
-  const [manualPause, setPause] = useState<boolean | null>(null);
-  const paused = manualPause ?? reduced;
+  const paused = useSyncExternalStore(listenMotion, () => matchMedia(reduceMotion).matches, () => true);
 
   useEffect(() => {
     const root = scene.current!, sphere = canvas.current!, button = agent.current!, path = link.current!;
@@ -193,9 +191,6 @@ export default function AgentOrbit({ pulse, status, onSelect }: Props) {
       <div className="agent-orbit-controls">
         <button type="button" aria-label="Girar para a esquerda" title="Girar para a esquerda" onClick={() => rotate.current(-Math.PI / 8)}>
           <ChevronLeft aria-hidden="true" size={18} />
-        </button>
-        <button type="button" aria-label={paused ? "Iniciar rotação" : "Pausar rotação"} title={paused ? "Iniciar rotação" : "Pausar rotação"} onClick={() => setPause(!paused)}>
-          {paused ? <Play aria-hidden="true" size={16} /> : <Pause aria-hidden="true" size={16} />}
         </button>
         <button type="button" aria-label="Girar para a direita" title="Girar para a direita" onClick={() => rotate.current(Math.PI / 8)}>
           <ChevronRight aria-hidden="true" size={18} />

@@ -2,7 +2,10 @@
 // A confirmação, geração de imagens e publicação ficam no Easefy.
 export type OfferFields = { title: string; country: string; version: string; gender: string };
 type OfferRequest = Pick<OfferFields, "title" | "country"> &
-  Partial<Pick<OfferFields, "version" | "gender">> & { images: string[] };
+  Partial<Pick<OfferFields, "version" | "gender">> & {
+    images: string[];
+    colors?: { order: number[]; avatar: number; detail: number };
+  };
 
 export class OfferInputError extends Error {}
 export class OfferUncertainError extends Error {
@@ -69,7 +72,7 @@ export function parseOffer(title: string, description: string): OfferFields {
   };
 }
 
-function configuration() {
+export function configuration() {
   const token = process.env.EASEFY_API_KEY?.trim();
   const endpoint = process.env.EASEFY_URL?.trim();
   if (!token || !/^efy_[a-zA-Z0-9_-]{43}$/.test(token) || !endpoint) return null;
@@ -86,7 +89,7 @@ export function easefyConfigured(): boolean {
   return configuration() !== null;
 }
 
-function photo(data: string): File {
+export function photo(data: string): File {
   const match =
     typeof data === "string" &&
     data.length <= 700 * 1024 &&
@@ -134,6 +137,15 @@ export async function prepareOffer(input: OfferRequest): Promise<{ id: string; u
   form.set("pais", country);
   form.set("versao", version);
   form.set("genero", gender);
+  if (input.colors) {
+    const { order, avatar, detail } = input.colors;
+    const validIndex = (n: number) => Number.isInteger(n) && n >= 0 && n < images.length - 1;
+    if (!Array.isArray(order) || order.length !== images.length - 1 || new Set(order).size !== order.length ||
+        !order.every(validIndex) || !validIndex(avatar) || !validIndex(detail))
+      throw new OfferInputError("Confira as posições das cores e as fotos da copy.");
+    form.set("ordemCoresPrincipal", JSON.stringify(order));
+    form.set("preferenciasImagens", JSON.stringify({ copyAvatarCor: avatar, copyDetalheCor: detail }));
+  }
   images.forEach((data, i) => form.append(i === images.length - 1 ? "fotoBrinde" : "fotos", photo(data)));
 
   try {

@@ -7,28 +7,15 @@ import { askConfirm, notify } from "@/components/ui/ConfirmProvider";
 import { Modal } from "@/components/ui/Modal";
 import { http } from "@/lib/client";
 import { imageUrl, imagesFromClipboard, toImageDataUrl } from "@/lib/images";
-import type { AgentDetail } from "@/lib/agent-types";
+import { validColorPlan, type AgentDetail, type ColorPlan } from "@/lib/agent-types";
 import type { CardDTO, ListDTO } from "@/lib/types";
 import { AgentStatusBadge } from "./AgentStatusBadge";
+import { countries, versions, OfferPicker } from "./OfferPicker";
+import { AgentColorPlan } from "./AgentColorPlan";
 
-const countries: Record<string, string> = {
-  uk: "Reino Unido",
-  au: "Austrália",
-  de: "Alemanha",
-  at: "Áustria",
-  ch: "Suíça",
-  fr: "França",
-  jp: "Japão",
-};
-const versions = {
-  "1": "Easefy 1",
-  "2": "Easefy 2",
-  "3": "Easefy 3",
-  respondify: "Respondify",
-  aquecimento: "Aquecimento",
-};
 type Props = {
   card: CardDTO;
+  embedded?: boolean;
   lists: ListDTO[];
   onClose: () => void;
   onChanged: () => Promise<void>;
@@ -94,9 +81,10 @@ function ResolveOffer({ busy, resolve, reset }: { busy: boolean; resolve: (url: 
   );
 }
 
-export function AgentCardModal({ card, lists, onClose, onChanged, onCopy, onArchive }: Props) {
+export function AgentCardModal({ card, lists, onClose, onChanged, onCopy, onArchive, embedded }: Props) {
   const [detail, setDetail] = useState<AgentDetail>();
   const [edits, setEdits] = useState<Partial<AgentDetail["offer"]>>({});
+  const [suggestion, setSuggestion] = useState<ColorPlan>();
   const [title, setTitle] = useState(card.title);
   const [description, setDescription] = useState(card.description);
   const [stepTitle, setStepTitle] = useState("");
@@ -186,6 +174,9 @@ export function AgentCardModal({ card, lists, onClose, onChanged, onCopy, onArch
 
   const offer = detail ? { ...detail.offer, ...edits } : null;
   if (offer && !card.imageIds.includes(offer.giftId)) offer.giftId = "";
+  if (offer && !validColorPlan(offer.colors, card.imageIds, offer.giftId)) {
+    offer.colors = validColorPlan(suggestion, card.imageIds, offer.giftId) ? suggestion : undefined;
+  }
   function close() {
     if (busy) return;
     if (!editable || !dirty || !offer) return onClose();
@@ -235,7 +226,7 @@ export function AgentCardModal({ card, lists, onClose, onChanged, onCopy, onArch
 
   const unfinished = detail.steps.some((s) => !s.done);
   const complete = Boolean(offer.title.trim() && offer.country && offer.giftId && card.imageIds.length >= 2);
-  const ready = complete && detail.configured;
+  const ready = complete && detail.configured && !!offer.colors;
   const set = (fields: Partial<AgentDetail["offer"]>) => setEdits((old) => ({ ...old, ...fields }));
   const guard = busy || !editable;
   const titleNode = (
@@ -266,6 +257,33 @@ export function AgentCardModal({ card, lists, onClose, onChanged, onCopy, onArch
             </h2>
             <AgentStatusBadge status={status} />
           </div>
+          {editable && <OfferPicker
+            cardId={card.id}
+            country={offer.country}
+            configured={detail.configured}
+            hasImages={card.imageIds.length > 0}
+            origin={offer.reusedFrom}
+            disabled={busy}
+            onApply={async (selection) => {
+              setBusy(true);
+              setError("");
+              try {
+                await saveNotes();
+                const result = await http.post<{ detail: AgentDetail; omitted: number }>("/api/agentes/ofertas", {
+                  ...selection, cardId: card.id, imageIds: card.imageIds, giftId: offer.giftId,
+                });
+                setEdits({});
+                setSuggestion(undefined);
+                setDetail(result.detail);
+                await onChanged();
+                notify(result.omitted
+                  ? `Oferta copiada com 9 fotos e o brinde. Ficaram de fora ${result.omitted} fotos.`
+                  : "Oferta copiada. Confira os dados antes de enviar.");
+              } finally {
+                setBusy(false);
+              }
+            }}
+          />}
           <fieldset className="grid min-w-0 grid-cols-2 gap-3" disabled={guard}>
             <label className="col-span-2">
               Nome do produto
@@ -374,6 +392,19 @@ export function AgentCardModal({ card, lists, onClose, onChanged, onCopy, onArch
             </div>
           </section>
 
+          {offer.giftId && card.imageIds.length > 1 && (editable || offer.colors) && (
+            <AgentColorPlan
+              key={offer.giftId + ":" + card.imageIds.join(",")}
+              cardId={card.id}
+              imageIds={card.imageIds}
+              giftId={offer.giftId}
+              plan={offer.colors}
+              editable={editable}
+              disabled={busy}
+              onChange={(colors, manual) => manual ? set({ colors }) : setSuggestion(colors)}
+            />
+          )}
+
           <section className="space-y-2 border-t border-line pt-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="font-semibold">Suas etapas</h3>
@@ -396,6 +427,8 @@ export function AgentCardModal({ card, lists, onClose, onChanged, onCopy, onArch
                     {s.cardId ? (
                       <Link
                         href={`/quadros/${s.boardId}?card=${s.cardId}`}
+                        target={embedded ? "_blank" : undefined}
+                        rel={embedded ? "noopener" : undefined}
                         className="font-medium text-blue hover:underline"
                       >
                         {s.title} <ArrowUpRight size={14} className="inline" />
@@ -486,7 +519,7 @@ export function AgentCardModal({ card, lists, onClose, onChanged, onCopy, onArch
           </section>
         </div>
 
-        <aside className="min-w-0 space-y-4">
+        <aside className="min-w-0 space-y-4 md:self-start md:sticky md:top-4">
           <section aria-label="Execução da tarefa" className="space-y-3 rounded-2xl border border-line bg-well p-3">
             <p role="status" className="text-sm text-ink-2">
               {busy ? "Atualizando tarefa…" : detail.message || "Revise os dados antes de enviar."}
@@ -504,7 +537,7 @@ export function AgentCardModal({ card, lists, onClose, onChanged, onCopy, onArch
             {editable && (
               <button
                 className="btn min-h-10 w-full"
-                disabled={busy}
+                disabled={busy || (complete && !offer.colors)}
                 onClick={() =>
                   void perform(async () => {
                     await submit("check", offer);
@@ -518,7 +551,7 @@ export function AgentCardModal({ card, lists, onClose, onChanged, onCopy, onArch
             {editable && (
               <button
                 className="btn btn-primary min-h-10 w-full"
-                disabled={busy || addingStep || Boolean(readError) || (!unfinished && !ready)}
+                disabled={busy || addingStep || Boolean(readError) || (complete && !offer.colors) || (!unfinished && !ready)}
                 onClick={() =>
                   void perform(async () => {
                     if (

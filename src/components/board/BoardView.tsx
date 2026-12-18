@@ -25,7 +25,7 @@ import { SortableContext, arrayMove, horizontalListSortingStrategy, sortableKeyb
 import { ArrowLeft, Orbit, LogOut, MoreHorizontal, Pencil, Plus, Sparkles, Trash2, Users } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { http, notifyWorkChanged, useNow } from "@/lib/client";
 import { todayKey } from "@/lib/time";
 import type { BoardDTO, CardDTO } from "@/lib/types";
@@ -40,8 +40,8 @@ import { Avatar } from "@/components/profile/ProfilePage";
 import { askConfirm, notify } from "@/components/ui/ConfirmProvider";
 import { LIST_SORT_PREFIX, ListColumn } from "./ListColumn";
 
-export function BoardView({ viewerId, boardId, initialBoard, initialCardId = null }: {
-  viewerId: string; boardId: string; initialBoard?: BoardDTO; initialCardId?: string | null;
+export function BoardView({ viewerId, boardId, initialBoard, initialCardId = null, embedded = false }: {
+  viewerId: string; boardId: string; initialBoard?: BoardDTO; initialCardId?: string | null; embedded?: boolean;
 }) {
   const router = useRouter();
   const [board, setBoard] = useState<BoardDTO | null>(initialBoard ?? null);
@@ -82,6 +82,7 @@ export function BoardView({ viewerId, boardId, initialBoard, initialCardId = nul
   }, [boardMenu]);
 
   useEffect(() => {
+    if (embedded) return;
     const remember = () => {
       if (document.visibilityState === "visible")
         void http.post(`/api/boards/${boardId}/abrir`, { viewerId }).catch(() => {});
@@ -89,7 +90,7 @@ export function BoardView({ viewerId, boardId, initialBoard, initialCardId = nul
     remember();
     document.addEventListener("visibilitychange", remember);
     return () => document.removeEventListener("visibilitychange", remember);
-  }, [boardId, viewerId]);
+  }, [boardId, viewerId, embedded]);
 
   const loadSequence = useRef(0);
   const load = useCallback(async () => {
@@ -352,6 +353,9 @@ export function BoardView({ viewerId, boardId, initialBoard, initialCardId = nul
   }
 
   if (error && !board) {
+    if (embedded) return <div role="alert" className="text-sm text-red">
+      {error} <button className="btn" onClick={() => void load()}>Tentar novamente</button>
+    </div>;
     return (
       <div className="card p-6 text-sm text-red">
         {error} ·{" "}
@@ -362,6 +366,7 @@ export function BoardView({ viewerId, boardId, initialBoard, initialCardId = nul
     );
   }
   if (!board) {
+    if (embedded) return <p role="status" className="text-sm text-ink-2">Carregando tarefas…</p>;
     return (
       <div className="flex animate-pulse gap-4">
         <div className="card h-72 w-[300px]" />
@@ -373,7 +378,7 @@ export function BoardView({ viewerId, boardId, initialBoard, initialCardId = nul
 
   function closeCard() {
     setOpenCardId(null);
-    if (window.location.search.includes("card=")) {
+    if (!embedded && window.location.search.includes("card=")) {
       window.history.replaceState(null, "", window.location.pathname);
     }
   }
@@ -382,13 +387,14 @@ export function BoardView({ viewerId, boardId, initialBoard, initialCardId = nul
   const openCount = board.lists.reduce((a, l) => a + (board.type === "organization" ? l.cards.length : l.cards.filter((c) => !c.completedAt).length), 0);
   const doneCount = board.lists.reduce((a, l) => a + l.cards.filter((c) => c.completedAt).length, 0);
 
+  const Frame = embedded ? Fragment : BoardFrame;
   return (
-    <BoardFrame>
+    <Frame>
       {error && <div role="alert" className="mb-3 flex flex-wrap items-center gap-2 text-sm text-red">
         <span>Não foi possível atualizar o quadro. {error}</span>
         <button className="btn btn-ghost" onClick={() => void load()}>Tentar novamente</button>
       </div>}
-      <div className="mb-4 flex flex-wrap items-center gap-3">
+      {!embedded && <div className="mb-4 flex flex-wrap items-center gap-3">
         <Link href="/quadros?lista=1" className="btn btn-ghost h-8 px-2" aria-label="Todos os quadros" title="Todos os quadros">
           <ArrowLeft size={16} />
         </Link>
@@ -514,7 +520,7 @@ export function BoardView({ viewerId, boardId, initialBoard, initialCardId = nul
             )}
           </div>
         </div>}
-      </div>
+      </div>}
 
       {isMap ? <MindMap key={board.id} canUseAgents={board.canUseAgents} viewerId={viewerId} boardId={board.id} ownerView={board.mindFoldedIds} isOwner={board.isOwner} nodes={board.mindNodes} undoId={board.mindUndoId} redoId={board.mindRedoId} onChanged={load} onImport={() => setImporting(true)} /> : <DndContext
         id={`board-${boardId}`}
@@ -619,7 +625,7 @@ export function BoardView({ viewerId, boardId, initialBoard, initialCardId = nul
       />
 
       {openCard && (isAgents ? (
-        <AgentCardModal key={openCard.id} card={openCard} lists={board.lists} onClose={closeCard}
+        <AgentCardModal key={openCard.id} embedded={embedded} card={openCard} lists={board.lists} onClose={closeCard}
           onChanged={load} onArchive={() => archiveCard(openCard.id)} onCopy={() => copyCard(openCard.id)} />
       ) : (
         <CardModal
@@ -633,6 +639,6 @@ export function BoardView({ viewerId, boardId, initialBoard, initialCardId = nul
           onChanged={load}
         />
       ))}
-    </BoardFrame>
+    </Frame>
   );
 }

@@ -1,7 +1,7 @@
 import { agentOwner } from "./agent-board";
 import { changeJob, finishOffer, personalBoard, reviewOffer } from "./agent-jobs";
 import { easefyConfigured, OfferInputError, OfferUncertainError, prepareOffer } from "./agent-offer";
-import type { AgentDetail } from "./agent-types";
+import { validColorPlan, type AgentDetail } from "./agent-types";
 import { prisma } from "./db";
 import { todayKey, tomorrowKey } from "./time";
 
@@ -72,19 +72,23 @@ async function advance(userId: string, cardId: string) {
     const photos = job.card.images;
     const ids = photos.map((i) => i.id).sort();
     const missing = reviewOffer(offer, ids, easefyConfigured());
-    if (missing || !offer.authorized || JSON.stringify(ids) !== JSON.stringify(offer.imageIds)) {
+    if (missing || !offer.authorized || JSON.stringify(ids) !== JSON.stringify(offer.imageIds) ||
+        (offer.colors && !validColorPlan(offer.colors, ids, offer.giftId))) {
       await changeJob(tx, cardId, "error", missing || "Revise os dados atualizados e autorize o envio.");
       return;
     }
     await changeJob(tx, cardId, "running", "Preparando o rascunho no Easefy.");
+    const products = photos.filter((p) => p.id !== offer.giftId);
+    const index = (id: string) => products.findIndex((p) => p.id === id);
     return {
       title: offer.title,
       country: offer.country,
       gender: offer.gender,
       version: offer.version,
-      images: [...photos.filter((p) => p.id !== offer.giftId), ...photos.filter((p) => p.id === offer.giftId)].map(
-        (p) => p.data,
-      ),
+      images: [...products, ...photos.filter((p) => p.id === offer.giftId)].map((p) => p.data),
+      colors: offer.colors && {
+        order: offer.colors.order.map(index), avatar: index(offer.colors.avatar), detail: index(offer.colors.detail),
+      },
     };
   });
 }

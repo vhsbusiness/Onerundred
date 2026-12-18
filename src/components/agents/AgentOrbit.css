@@ -7,13 +7,6 @@
   user-select: none;
   container-type: size;
   color: var(--orbit-light);
-  background:
-    radial-gradient(ellipse 33% 50% at 15% 32%, color-mix(in srgb, var(--orbit-sun) 20%, transparent), transparent 58%),
-    radial-gradient(ellipse 39% 56% at 18% 35%, color-mix(in srgb, var(--orbit-pink) 17%, transparent), transparent 68%),
-    radial-gradient(ellipse 34% 62% at 35% 44%, color-mix(in srgb, var(--orbit-violet) 20%, transparent), transparent 75%),
-    radial-gradient(ellipse 50% 65% at 70% 74%, color-mix(in srgb, var(--orbit-blue) 21%, transparent), transparent 75%),
-    radial-gradient(ellipse 40% 38% at 83% 80%, color-mix(in srgb, var(--orbit-ice) 12%, transparent), transparent 70%),
-    var(--orbit-night);
 }
 .agent-orbit-scene {
   --radius: min(16cqw, 17cqh);
@@ -27,17 +20,6 @@
 .agent-orbit-scene:active,
 .agent-orbit-scene:active .agent-orbit-agent {
   cursor: grabbing;
-}
-.agent-orbit-scene::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  opacity: .38;
-  background:
-    radial-gradient(circle, var(--orbit-ice) .55px, transparent 1px) 0 0 / 137px 109px,
-    radial-gradient(circle, var(--orbit-light) .6px, transparent 1px) 14px 41px / 203px 173px,
-    radial-gradient(circle, var(--orbit-light) .5px, transparent 1px) 55px 15px / 89px 123px;
-  mask-image: linear-gradient(126deg, transparent, black 30%, transparent 68%, black);
 }
 .agent-orbit-sky {
   position: absolute;
@@ -137,21 +119,23 @@
   line-height: 1.18;
   letter-spacing: -.015em;
   font-weight: 600;
-  text-shadow: 0 1px 5px var(--orbit-night), 0 0 6px var(--orbit-night);
+  color: var(--color-ink);
+  text-shadow: 0 1px 5px var(--color-bg), 0 0 6px var(--color-bg);
 }
 .agent-orbit-agent:hover, .agent-orbit-agent:focus-visible {
   background: color-mix(in srgb, var(--orbit-sun) 31%, var(--orbit-night));
 }
 .agent-orbit-controls {
   position: absolute;
-  right: 16px;
-  bottom: 16px;
+  right: 0;
+  bottom: 8px;
   display: flex;
   align-items: center;
   border-radius: 100px;
   padding: 2px;
-  border: 1px solid color-mix(in srgb, var(--orbit-light) 16%, transparent);
-  background: color-mix(in srgb, var(--orbit-night) 72%, transparent);
+  color: var(--color-ink);
+  border: 1px solid var(--color-line-2);
+  background: color-mix(in srgb, var(--color-surface) 65%, transparent);
 }
 .agent-orbit-controls button {
   width: 44px;
@@ -162,11 +146,11 @@
   place-items: center;
 }
 .agent-orbit-controls button:hover, .agent-orbit-controls button:active {
-  background: color-mix(in srgb, var(--orbit-light) 16%, transparent);
+  background: var(--color-fill-3);
 }
 .agent-orbit-view button:focus-visible {
-  outline: 2px solid var(--orbit-light);
-  outline-offset: 3px;
+  outline: 2px solid var(--color-ink);
+  outline-offset: -3px;
 }
 @container (width < 620px) {
   .agent-orbit-agent span {
@@ -178,7 +162,7 @@
 @container (width < 760px) or (height < 550px) {
   .agent-orbit-controls {
     top: 10px;
-    right: 10px;
+    right: 0;
     bottom: auto;
   }
 }

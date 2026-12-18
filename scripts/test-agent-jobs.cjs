@@ -239,3 +239,204 @@ test("ordem de fila e falha ambígua exigem conciliação manual", async () => {
   assert.equal((await second.act({ action: "reset", confirmed: true })).status, "draft");
   ambiguous = false;
 });
+
+const { findOffers, reuseOffer } = lib("agent-reuse");
+const emptyCard = (id, board) => repo.createCard(id, { listId: board.lists[0].id, title: "Nova oferta" });
+
+test("reutilização local busca só modelos do administrador, copia fotos e remapeia o brinde sem enviar", async () => {
+  const { id, board, task, target } = await setup();
+  const dest = await emptyCard(id, board);
+  const local = await task("Campanha das jaquetas");
+  await local.act({ action: "step", title: "Etapa privada da origem", listId: target.lists[0].id });
+  await local.act({ ...local.run, title: "Casaco Térmico", action: "check" });
+  const other = await setup();
+  const privateSource = await other.task("Casaco Térmico");
+  await privateSource.act({ ...privateSource.run, action: "check" });
+  const base = { cardId: dest.id, source: "local" };
+  for (const q of ["termico", "JAQUETAS", ""]) {
+    const { items, nextOffset } = await findOffers(id, { ...base, q });
+    assert.equal(items.length, 1);
+    assert.equal(items[0].id, local.cardId);
+    assert.equal(items[0].title, "Casaco Térmico");
+    assert.equal(nextOffset, null);
+    assert.ok(!JSON.stringify(items).includes("base64"));
+  }
+  assert.equal((await findOffers(id, { ...base, cardId: local.cardId })).items.length, 0);
+  await assert.rejects(findOffers(other.id, base), { status: 404 });
+  const request = { ...base, id: local.cardId, includePhotos: true, country: "uk", imageIds: [] };
+  await assert.rejects(reuseOffer(id, { ...request, id: privateSource.cardId }), { status: 404 });
+  await assert.rejects(reuseOffer(id, { ...request, id: dest.id }), { status: 400 });
+  const before = orders.length;
+  const { detail, omitted } = await reuseOffer(id, request);
+  assert.equal(detail.status, "draft");
+  assert.equal(detail.steps.length, 0);
+  assert.equal(detail.offer.country, "uk");
+  assert.equal(detail.offer.gender, "feminino");
+  assert.equal(omitted, 0);
+  const { imageIds } = await repo.getCard(dest.id, id);
+  assert.equal(imageIds.length, 2);
+  assert.equal(detail.offer.giftId, imageIds[1]);
+  assert.ok(imageIds.every((v) => !local.run.imageIds.includes(v)));
+  const source = { id: local.cardId, source: "local", title: "Casaco Térmico" };
+  assert.deepEqual(detail.offer.reusedFrom, source);
+  const edited = await editJob(id, dest.id, {
+    action: "check",
+    ...detail.offer,
+    reusedFrom: { source: "easefy", id: "forged" },
+  });
+  assert.deepEqual(edited.offer.reusedFrom, source);
+  await assert.rejects(reuseOffer(id, request), { status: 409 });
+  await assert.rejects(reuseOffer(id, { ...request, imageIds }), { status: 409 });
+  const keep = await reuseOffer(id, { ...request, includePhotos: false, imageIds, country: "" });
+  assert.equal(keep.detail.offer.giftId, imageIds[1]);
+  assert.equal(keep.detail.offer.country, "de");
+  assert.deepEqual((await repo.getCard(dest.id, id)).imageIds, imageIds);
+  assert.equal(orders.length, before);
+});
+
+test("lista de modelos inclui concluídas, ignora anexos ausentes e permite paginação sem repetição", async () => {
+  const { id, board, task } = await setup();
+  const dest = await emptyCard(id, board);
+  const done = await task("Polo finalizada");
+  await done.act(done.run);
+  await processAgentQueue();
+  assert.equal((await done.detail()).status, "done");
+  const base = { cardId: dest.id, source: "local" };
+  const incomplete = await task("Polo alterada");
+  await incomplete.act({ ...incomplete.run, action: "check" });
+  await repo.removeCardImage(id, incomplete.cardId, incomplete.run.giftId);
+  for (let i = 0; i < 10; i++) {
+    const row = await task("Polo " + i);
+    await row.act({ ...row.run, action: "check" });
+  }
+  const a = await findOffers(id, base);
+  const b = await findOffers(id, { ...base, offset: String(a.nextOffset) });
+  assert.equal(a.items.length, 10);
+  assert.equal(b.nextOffset, null);
+  const ids = new Set([...a.items, ...b.items].map((item) => item.id));
+  assert.equal(ids.size, 11);
+  assert.ok(ids.has(done.cardId));
+  assert.ok(!ids.has(incomplete.cardId));
+});
+
+const remoteOffer = {
+  id: "ef-123",
+  titulo: "Polo esportiva",
+  genero: "masculino",
+  pais: "au",
+  versao: "2",
+  fotos: Array(12).fill(png),
+  fotoBrinde: png,
+};
+test("consulta autorizada no Easefy só por GET, limita fotos e preserva o brinde", async (t) => {
+  const { id, board } = await setup();
+  const dest = await emptyCard(id, board);
+  const base = { source: "easefy", cardId: dest.id };
+  const calls = [];
+  t.mock.method(global, "fetch", async (input, options) => {
+    const url = new URL(input);
+    calls.push({ url, options });
+    return Response.json(
+      url.pathname.endsWith("/reutilizar")
+        ? remoteOffer
+        : {
+            itens: [
+              {
+                id: remoteOffer.id,
+                titulo: remoteOffer.titulo,
+                idioma: "en-AU",
+                versao: "2",
+                criadoEm: "2026-12-01T00:00:00Z",
+              },
+            ],
+            proximoOffset: 10,
+          },
+    );
+  });
+  const q = "polo&offset=123";
+  const page = await findOffers(id, { ...base, q });
+  assert.equal(page.items[0].country, "au");
+  assert.equal(page.nextOffset, 10);
+  assert.equal(calls[0].url.searchParams.get("q"), q);
+  assert.equal(calls[0].url.searchParams.get("recentes"), "1");
+  const result = await reuseOffer(id, { ...base, id: remoteOffer.id, includePhotos: true, imageIds: [], country: "" });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].url.pathname, "/api/v1/ofertas/ef-123/reutilizar");
+  for (const { url, options } of calls) {
+    assert.equal(url.origin, process.env.EASEFY_URL);
+    assert.equal(options.method, "GET");
+    assert.equal(options.headers.Authorization, "Bearer " + process.env.EASEFY_API_KEY);
+    assert.equal(options.redirect, "error");
+    assert.equal(options.cache, "no-store");
+  }
+  assert.equal(result.omitted, 3);
+  const card = await repo.getCard(dest.id, id);
+  assert.equal(card.imageIds.length, 10);
+  assert.equal(result.detail.offer.giftId, card.imageIds[9]);
+  assert.equal(result.detail.offer.reusedFrom.source, "easefy");
+  assert.equal(result.detail.status, "draft");
+  await assert.rejects(repo.addCardImage(id, dest.id, png), { status: 400 });
+});
+
+test("rejeita origem inválida, erro remoto, anexos malformados ou mudança concorrente sem escrita parcial", async (t) => {
+  const { id, board } = await setup();
+  const dest = await emptyCard(id, board);
+  const request = { cardId: dest.id, source: "easefy", id: remoteOffer.id, includePhotos: true, imageIds: [] };
+  let scenario = 0;
+  const mock = t.mock.method(global, "fetch", async () => {
+    switch (scenario) {
+      case 0:
+        return Response.json({ erro: process.env.EASEFY_API_KEY }, { status: 403 });
+      case 1:
+        return Response.json({ ...remoteOffer, fotoBrinde: "https://externo.invalid" });
+      case 2:
+        return Response.json({ ...remoteOffer, id: "outra" });
+      case 3:
+        return Response.json({ ...remoteOffer, fotos: Array(21).fill(png) });
+      case 4:
+        return Response.json({ ...remoteOffer, fotoBrinde: "X".repeat(600 * 1024 + 1) });
+      case 5:
+        await repo.addCardImage(id, dest.id, png);
+        return Response.json(remoteOffer);
+    }
+  });
+  await assert.rejects(reuseOffer(id, { ...request, id: "../other" }), { status: 400 });
+  await assert.rejects(reuseOffer(await user(), request), { status: 404 });
+  assert.equal(mock.mock.callCount(), 0);
+  for (scenario = 0; scenario < 5; scenario++) {
+    await assert.rejects(
+      reuseOffer(id, request),
+      (e) => [403, 422, 502].includes(e.status) && !e.message.includes(process.env.EASEFY_API_KEY),
+    );
+    assert.equal((await repo.getCard(dest.id, id)).imageIds.length, 0);
+    assert.equal((await agentDetail(id, dest.id)).offer.reusedFrom, undefined);
+  }
+  await assert.rejects(reuseOffer(id, request), { status: 409 });
+  assert.equal((await repo.getCard(dest.id, id)).imageIds.length, 1);
+});
+
+test("cores seguem o produto, preservam a ordem revisada e nunca incluem o brinde", async (t) => {
+  const { id, task } = await setup();
+  const item = await task("Polo");
+  const { imageIds } = await repo.addCardImage(id, item.cardId, png);
+  const [first, second] = imageIds.filter((image) => image !== item.run.giftId);
+  const colors = { order: [second, first], avatar: first, detail: second };
+  const data = { ...item.run, imageIds, colors };
+  for (const invalid of [
+    { ...colors, order: [second, second] }, { ...colors, avatar: item.run.giftId },
+    { ...colors, order: [first, item.run.giftId] }, { ...colors, detail: "outra" },
+  ]) await assert.rejects(item.act({ ...data, colors: invalid }), { status: 409 });
+  const saved = await item.act({ ...data, action: "check" });
+  assert.deepEqual(saved.offer.colors, colors);
+  assert.deepEqual((await item.detail()).offer.colors, colors);
+  const mock = t.mock.method(global, "fetch", async () => Response.json({ id: "polo", slug: "polo", status: "confirmar" }));
+  await item.act(data);
+  await processAgentQueue();
+  assert.equal((await item.detail()).status, "done");
+  assert.equal(mock.mock.callCount(), 1);
+  const body = mock.mock.calls[0].arguments[1].body;
+  assert.equal(body.getAll("fotos").length, 2);
+  assert.equal(body.getAll("fotoBrinde").length, 1);
+  assert.deepEqual(JSON.parse(body.get("ordemCoresPrincipal")), [1, 0]);
+  assert.deepEqual(JSON.parse(body.get("preferenciasImagens")), { copyAvatarCor: 0, copyDetalheCor: 1 });
+});
