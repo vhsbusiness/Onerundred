@@ -125,29 +125,6 @@
 .agent-orbit-agent:hover, .agent-orbit-agent:focus-visible {
   background: color-mix(in srgb, var(--orbit-sun) 31%, var(--orbit-night));
 }
-.agent-orbit-controls {
-  position: absolute;
-  right: 0;
-  bottom: 8px;
-  display: flex;
-  align-items: center;
-  border-radius: 100px;
-  padding: 2px;
-  color: var(--color-ink);
-  border: 1px solid var(--color-line-2);
-  background: color-mix(in srgb, var(--color-surface) 65%, transparent);
-}
-.agent-orbit-controls button {
-  width: 44px;
-  height: 44px;
-  border-radius: 100%;
-  cursor: pointer;
-  display: grid;
-  place-items: center;
-}
-.agent-orbit-controls button:hover, .agent-orbit-controls button:active {
-  background: var(--color-fill-3);
-}
 .agent-orbit-view button:focus-visible {
   outline: 2px solid var(--color-ink);
   outline-offset: -3px;
@@ -157,12 +134,5 @@
     top: calc(100% + 10px);
     width: 84px;
     text-wrap: balance;
-  }
-}
-@container (width < 760px) or (height < 550px) {
-  .agent-orbit-controls {
-    top: 10px;
-    right: 0;
-    bottom: auto;
   }
 }

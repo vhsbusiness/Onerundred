@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useId, useRef, useSyncExternalStore } from "react";
-import { ChevronLeft, ChevronRight, ShoppingBag, Sparkle } from "lucide-react";
+import { ShoppingBag, Sparkle } from "lucide-react";
 import { globeRenderer } from "./orbit-globe";
 import "./AgentOrbit.css";
 
@@ -53,7 +53,7 @@ export default function AgentOrbit({ pulse, status, onSelect }: Props) {
       width = root.clientWidth;
       height = root.clientHeight;
       if (!width || !height) return;
-      // Espaço para o nome em duas linhas no celular e controles nos cantos.
+      // Espaço para o nome em duas linhas no celular.
       const compact = width < 620;
       rx = Math.min(width * 0.365, width / 2 - (compact ? 47 : 86));
       ry = Math.min(height * 0.32, height / 2 - 90);
@@ -183,17 +183,10 @@ export default function AgentOrbit({ pulse, status, onSelect }: Props) {
           </div>
         </div>
         <button type="button" ref={agent} className="agent-orbit-agent" title={status} aria-label={`Operador de ofertas, ${status}`}
+          aria-keyshortcuts="ArrowLeft ArrowRight"
           onClick={e => { if (!e.detail || !moved.current) onSelect(); }}>
           <ShoppingBag aria-hidden="true" size="51%" strokeWidth={1.7} />
           <span>Operador de ofertas</span>
-        </button>
-      </div>
-      <div className="agent-orbit-controls">
-        <button type="button" aria-label="Girar para a esquerda" title="Girar para a esquerda" onClick={() => rotate.current(-Math.PI / 8)}>
-          <ChevronLeft aria-hidden="true" size={18} />
-        </button>
-        <button type="button" aria-label="Girar para a direita" title="Girar para a direita" onClick={() => rotate.current(Math.PI / 8)}>
-          <ChevronRight aria-hidden="true" size={18} />
         </button>
       </div>
     </div>
