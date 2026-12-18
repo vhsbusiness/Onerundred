@@ -1,3 +1,4 @@
+import { personalKeyRequest } from "./board-scope";
 import { NextResponse } from "next/server";
 import type { CurrentUser } from "./auth";
 import { requireAdmin, requireUser } from "./current-user";
@@ -136,6 +137,6 @@ export function withAccess<Args extends unknown[]>(scope: Area | "finance",
       area = space;
     } else area = scope;
     const user = await apiPrincipal(req,area);
-    return fn(user,...args);
+    return personalKeyRequest.run(true, () => fn(user,...args));
   });
 }

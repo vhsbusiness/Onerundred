@@ -22,7 +22,7 @@ import {
   type UniqueIdentifier,
 } from "@dnd-kit/core";
 import { SortableContext, arrayMove, horizontalListSortingStrategy, sortableKeyboardCoordinates } from "@dnd-kit/sortable";
-import { ArrowLeft, LogOut, MoreHorizontal, Pencil, Plus, Sparkles, Trash2, Users } from "lucide-react";
+import { ArrowLeft, Orbit, LogOut, MoreHorizontal, Pencil, Plus, Sparkles, Trash2, Users } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -32,6 +32,7 @@ import type { BoardDTO, CardDTO } from "@/lib/types";
 import { MindMap } from "./MindMap";
 import { CardBody } from "./CardItem";
 import { CardModal } from "./CardModal";
+import { AgentCardModal } from "./AgentCardModal";
 import { ImportModal } from "./ImportModal";
 import { CardContextMenu, type ContextMenuState } from "./CardContextMenu";
 import { ShareModal } from "./ShareModal";
@@ -44,6 +45,7 @@ export function BoardView({ viewerId, boardId, initialBoard, initialCardId = nul
 }) {
   const router = useRouter();
   const [board, setBoard] = useState<BoardDTO | null>(initialBoard ?? null);
+  const isAgents = board?.type === "agents";
   const [error, setError] = useState<string | null>(null);
   const [activeId, setActiveId] = useState<UniqueIdentifier | null>(null);
   // O servidor e o navegador abrem a mesma tarefa já na primeira renderização.
@@ -107,9 +109,16 @@ export function BoardView({ viewerId, boardId, initialBoard, initialCardId = nul
     // Sem dados iniciais do servidor, busca ao montar (o setState ocorre após o await).
     // eslint-disable-next-line react-hooks/set-state-in-effect
     if (!initialBoard) load();
-    const id = setInterval(load, 60000);
-    return () => clearInterval(id);
   }, [load, initialBoard]);
+
+  const movingAgent = isAgents && Boolean(activeId);
+  useEffect(() => {
+    if (movingAgent) return;
+    const id = setInterval(() => {
+      if (!isAgents || document.visibilityState === "visible") void load();
+    }, isAgents ? 8000 : 60000);
+    return () => clearInterval(id);
+  }, [load, isAgents, movingAgent]);
 
   async function undo() {
     if (!board?.lastUndo) return;
@@ -184,8 +193,15 @@ export function BoardView({ viewerId, boardId, initialBoard, initialCardId = nul
         droppableContainers: args.droppableContainers.filter((c) => isListDrag(c.id)),
       });
     }
+    if (board?.type === "agents") {
+      const done = board.lists.find(l => l.kind === "done");
+      const hits = closestCorners({ ...args, droppableContainers: args.droppableContainers.filter(c => !isListDrag(c.id)) });
+      const target = hits[0]?.id;
+      if (target === done?.id || done?.cards.some(c => c.id === target)) return [];
+      return hits;
+    }
     return closestCorners(args);
-  }, []);
+  }, [board]);
 
   function onDragStart(e: DragStartEvent) {
     setActiveId(e.active.id);
@@ -236,7 +252,10 @@ export function BoardView({ viewerId, boardId, initialBoard, initialCardId = nul
   async function onDragEnd(e: DragEndEvent) {
     const { active, over } = e;
     setActiveId(null);
-    if (!over || !board) return;
+    if (!over || !board) {
+      if (isAgents) void load();
+      return;
+    }
 
     if (isListDrag(active.id)) {
       const fromId = String(active.id).slice(LIST_SORT_PREFIX.length);
@@ -277,6 +296,8 @@ export function BoardView({ viewerId, boardId, initialBoard, initialCardId = nul
 
     try {
       await http.post("/api/cards/move", { cardId: active.id, toListId: to, toIndex });
+    } catch (e) {
+      notify(e instanceof Error ? e.message : "Não foi possível mover a tarefa.", "error");
     } finally {
       load();
     }
@@ -350,6 +371,13 @@ export function BoardView({ viewerId, boardId, initialBoard, initialCardId = nul
     );
   }
 
+  function closeCard() {
+    setOpenCardId(null);
+    if (window.location.search.includes("card=")) {
+      window.history.replaceState(null, "", window.location.pathname);
+    }
+  }
+
   const isMap = board.type === "mindmap";
   const openCount = board.lists.reduce((a, l) => a + (board.type === "organization" ? l.cards.length : l.cards.filter((c) => !c.completedAt).length), 0);
   const doneCount = board.lists.reduce((a, l) => a + l.cards.filter((c) => c.completedAt).length, 0);
@@ -364,7 +392,7 @@ export function BoardView({ viewerId, boardId, initialBoard, initialCardId = nul
         <Link href="/quadros?lista=1" className="btn btn-ghost h-8 px-2" aria-label="Todos os quadros" title="Todos os quadros">
           <ArrowLeft size={16} />
         </Link>
-        {editingName ? (
+        {isAgents ? <h1 className="truncate text-xl font-semibold tracking-tight sm:text-2xl">{board.name}</h1> : editingName ? (
           <input
             autoFocus
             value={boardName}
@@ -390,10 +418,10 @@ export function BoardView({ viewerId, boardId, initialBoard, initialCardId = nul
           </button>
         )}
         <FavoriteBoardButton boardId={board.id} />
-        <span className="pill"><BoardIcon type={board.type} symbol={board.symbol} size={14} />{isMap ? "Mapa mental" : board.type === "organization" ? "Organização" : "Lista de tarefas"}</span>
-        {!isMap && <span className="pill">{openCount} {board.type === "organization" ? "cartões" : "abertas"}</span>}
-        {board.type === "tasks" && <span className="pill pill-green">{doneCount} feitas</span>}
-        {(board.members.length > 0 || !board.isOwner) && (
+        {!isAgents && <span className="pill"><BoardIcon type={board.type} symbol={board.symbol} size={14} />{isMap ? "Mapa mental" : board.type === "organization" ? "Organização" : "Lista de tarefas"}</span>}
+        {!isMap && <span className="pill">{openCount} {board.type === "organization" ? "cartões" : openCount === 1 ? "aberta" : "abertas"}</span>}
+        {(isAgents || board.type === "tasks") && <span className="pill pill-green">{doneCount} {doneCount === 1 ? "feita" : "feitas"}</span>}
+        {!isAgents && (board.members.length > 0 || !board.isOwner) && (
           <button type="button" onClick={() => setSharing(true)} className="flex items-center -space-x-1.5 rounded-full border border-line bg-fill py-0.5 pl-0.5 pr-2" title="Participantes">
             {[board.owner, ...board.members].slice(0, 4).map((u) => (
               <span key={u.id} className="rounded-full ring-2 ring-surface">
@@ -404,7 +432,9 @@ export function BoardView({ viewerId, boardId, initialBoard, initialCardId = nul
           </button>
         )}
 
-        <div className="ml-auto flex items-center gap-2">
+        {isAgents ? (
+          <Link className="btn ml-auto min-h-10" href="/agentes"><Orbit size={16} className="text-blue" /> Central de agentes</Link>
+        ) : <div className="ml-auto flex items-center gap-2">
           {!isMap && <button type="button" onClick={() => setAddingList(true)} className="btn">
             <Plus size={14} /> <span className="hidden sm:inline">Nova lista</span>
           </button>}
@@ -483,10 +513,10 @@ export function BoardView({ viewerId, boardId, initialBoard, initialCardId = nul
               </div>
             )}
           </div>
-        </div>
+        </div>}
       </div>
 
-      {isMap ? <MindMap key={board.id} viewerId={viewerId} boardId={board.id} ownerView={board.mindFoldedIds} isOwner={board.isOwner} nodes={board.mindNodes} undoId={board.mindUndoId} redoId={board.mindRedoId} onChanged={load} onImport={() => setImporting(true)} /> : <DndContext
+      {isMap ? <MindMap key={board.id} canUseAgents={board.canUseAgents} viewerId={viewerId} boardId={board.id} ownerView={board.mindFoldedIds} isOwner={board.isOwner} nodes={board.mindNodes} undoId={board.mindUndoId} redoId={board.mindRedoId} onChanged={load} onImport={() => setImporting(true)} /> : <DndContext
         id={`board-${boardId}`}
         sensors={sensors}
         collisionDetection={collision}
@@ -503,7 +533,8 @@ export function BoardView({ viewerId, boardId, initialBoard, initialCardId = nul
           {board.lists.map((list, i) => (
             <ListColumn
               key={list.id}
-              organization={board.type === "organization"}
+              agents={isAgents}
+              organization={board.type === "organization" || isAgents}
               list={list}
               lists={board.lists}
               index={i}
@@ -512,8 +543,9 @@ export function BoardView({ viewerId, boardId, initialBoard, initialCardId = nul
               todayKey={today}
               onChanged={load}
               onOpenCard={(c) => setOpenCardId(c.id)}
+              onCreated={isAgents ? setOpenCardId : undefined}
               onTimer={timer}
-              onCardContextMenu={(e, c) => setCtxMenu({ cardId: c.id, x: e.clientX, y: e.clientY })}
+              onCardContextMenu={isAgents ? undefined : (e, c) => setCtxMenu({ cardId: c.id, x: e.clientX, y: e.clientY })}
               lastUndo={board.lastUndo}
               onUndo={undo}
               avgTaskMinutes={board.avgTaskMinutes}
@@ -521,7 +553,7 @@ export function BoardView({ viewerId, boardId, initialBoard, initialCardId = nul
           ))}
           </SortableContext>
 
-          {addingList ? (
+          {isAgents ? null : addingList ? (
             <form onSubmit={addList} data-no-pan className="card w-[86vw] max-w-[300px] shrink-0 snap-start space-y-2 p-3 md:w-[300px]">
               <input
                 autoFocus
@@ -558,7 +590,8 @@ export function BoardView({ viewerId, boardId, initialBoard, initialCardId = nul
           {activeCard ? (
             <div className="w-[276px]">
               <CardBody
-                organization={board.type === "organization"}
+                agents={isAgents}
+                organization={board.type === "organization" || isAgents}
                 card={activeCard}
                 listPriority={board.lists.find((l) => l.id === activeCard.listId)?.priority}
                 listKind={board.lists.find((l) => l.id === activeCard.listId)?.kind}
@@ -572,7 +605,7 @@ export function BoardView({ viewerId, boardId, initialBoard, initialCardId = nul
       </DndContext>}
 
       {importing && <ImportModal boardId={boardId} miro={isMap} open onClose={() => setImporting(false)} onImported={load} />}
-      <ShareModal board={board} open={sharing} onClose={() => setSharing(false)} onChanged={load} />
+      {!isAgents && <ShareModal board={board} open={sharing} onClose={() => setSharing(false)} onChanged={load} />}
 
       <CardContextMenu
         state={ctxMenu}
@@ -585,7 +618,10 @@ export function BoardView({ viewerId, boardId, initialBoard, initialCardId = nul
         onArchive={archiveCard}
       />
 
-      {openCard && (
+      {openCard && (isAgents ? (
+        <AgentCardModal key={openCard.id} card={openCard} lists={board.lists} onClose={closeCard}
+          onChanged={load} onArchive={() => archiveCard(openCard.id)} onCopy={() => copyCard(openCard.id)} />
+      ) : (
         <CardModal
           key={openCard.id}
           organization={board.type === "organization"}
@@ -593,15 +629,10 @@ export function BoardView({ viewerId, boardId, initialBoard, initialCardId = nul
           lists={board.lists}
           onCopy={() => copyCard(openCard.id)}
           onArchive={() => archiveCard(openCard.id)}
-          onClose={() => {
-            setOpenCardId(null);
-            if (window.location.search.includes("card=")) {
-              window.history.replaceState(null, "", window.location.pathname);
-            }
-          }}
+          onClose={closeCard}
           onChanged={load}
         />
-      )}
+      ))}
     </BoardFrame>
   );
 }

@@ -1,0 +1,668 @@
+"use client";
+
+import { Archive, ArrowUpRight, Bot, Check, Copy, Gift, ImagePlus, Plus, Send, Trash2, X } from "lucide-react";
+import Link from "next/link";
+import { useEffect, useRef, useState } from "react";
+import { askConfirm, notify } from "@/components/ui/ConfirmProvider";
+import { Modal } from "@/components/ui/Modal";
+import { http } from "@/lib/client";
+import { imageUrl, imagesFromClipboard, toImageDataUrl } from "@/lib/images";
+import type { AgentDetail } from "@/lib/agent-types";
+import type { CardDTO, ListDTO } from "@/lib/types";
+import { AgentStatusBadge } from "./AgentStatusBadge";
+
+const countries: Record<string, string> = {
+  uk: "Reino Unido",
+  au: "Austrália",
+  de: "Alemanha",
+  at: "Áustria",
+  ch: "Suíça",
+  fr: "França",
+  jp: "Japão",
+};
+const versions = {
+  "1": "Easefy 1",
+  "2": "Easefy 2",
+  "3": "Easefy 3",
+  respondify: "Respondify",
+  aquecimento: "Aquecimento",
+};
+type Props = {
+  card: CardDTO;
+  lists: ListDTO[];
+  onClose: () => void;
+  onChanged: () => Promise<void>;
+  onCopy: () => Promise<void>;
+  onArchive: () => Promise<void>;
+};
+
+/** Com resultado incerto, nunca reenviar a demanda antes de conferir a existência do rascunho. */
+function ResolveOffer({ busy, resolve, reset }: { busy: boolean; resolve: (url: string) => void; reset: () => void }) {
+  const [url, setUrl] = useState("");
+  const [confirmed, setConfirmed] = useState(false);
+  return (
+    <div className="space-y-3">
+      <form
+        className="space-y-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          resolve(url.trim());
+        }}
+      >
+        <label className="block font-medium">
+          Encontrou o rascunho?
+          <input
+            required
+            type="url"
+            className="input mt-1 font-normal"
+            placeholder="Link de revisão do Easefy"
+            aria-label="Link de revisão do Easefy"
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+            disabled={busy}
+          />
+        </label>
+        <button className="btn min-h-10 w-full" disabled={busy || !url.trim()}>
+          Vincular rascunho
+        </button>
+      </form>
+      <details className="border-t border-line pt-3">
+        <summary className="cursor-pointer font-medium">Não encontrei o rascunho</summary>
+        <p className="mt-2 text-xs leading-relaxed text-orange">
+          Reenviar uma oferta que já existe pode gerar uma cobrança em duplicidade.
+        </p>
+        <label className="my-3 flex cursor-pointer items-start gap-2">
+          <input
+            type="checkbox"
+            className="mt-0.5 h-4 w-4 shrink-0"
+            checked={confirmed}
+            onChange={(e) => setConfirmed(e.target.checked)}
+            disabled={busy}
+          />
+          Conferi manualmente no Easefy e confirmo que o rascunho não existe.
+        </label>
+        <button
+          type="button"
+          className="btn min-h-10 w-full"
+          disabled={!confirmed || busy || Boolean(url.trim())}
+          onClick={reset}
+        >
+          Liberar novo envio
+        </button>
+      </details>
+    </div>
+  );
+}
+
+export function AgentCardModal({ card, lists, onClose, onChanged, onCopy, onArchive }: Props) {
+  const [detail, setDetail] = useState<AgentDetail>();
+  const [edits, setEdits] = useState<Partial<AgentDetail["offer"]>>({});
+  const [title, setTitle] = useState(card.title);
+  const [description, setDescription] = useState(card.description);
+  const [stepTitle, setStepTitle] = useState("");
+  const [listId, setListId] = useState("");
+  const [addingStep, setAddingStep] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [readError, setReadError] = useState("");
+  const [retry, setRetry] = useState(0);
+  const input = useRef<HTMLInputElement>(null);
+  const endpoint = `/api/agentes?cardId=${encodeURIComponent(card.id)}`;
+  const status = detail?.status ?? card.agent?.status ?? "draft";
+  const editable = status === "draft" || status === "error";
+  const pending = status === "queued" || status === "waiting" || status === "running";
+  const notesChanged = title.trim() !== card.title || description.trim() !== card.description.trim();
+  const dirty = notesChanged || Object.keys(edits).length > 0;
+  const cardPath = "/api/cards/" + card.id;
+
+  useEffect(() => {
+    if (busy) return;
+    let live = true;
+    let timer: ReturnType<typeof setTimeout>;
+    async function reload() {
+      try {
+        const data = await http.get<AgentDetail>(endpoint);
+        if (!live) return;
+        if (!data.offer) throw new Error("O operador ainda não respondeu. Aguarde e tente novamente.");
+        setReadError("");
+        setDetail(data);
+        if (data.status !== status) void onChanged();
+      } catch (e) {
+        if (live) setReadError(e instanceof Error ? e.message : "Erro ao consultar a tarefa.");
+      }
+      if (live && pending) timer = setTimeout(reload, 4000);
+    }
+    void reload();
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [endpoint, status, pending, retry, busy, onChanged, card.agent?.status]);
+
+  async function perform(action: () => Promise<void>) {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await action();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Não foi possível atualizar a tarefa.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveNotes() {
+    if (!notesChanged || !editable) return;
+    if (!title.trim()) throw new Error("Dê um título à tarefa.");
+    await http.patch(cardPath, { title: title.trim(), description });
+    await onChanged();
+  }
+
+  async function submit(action: string, fields: object = {}) {
+    await saveNotes();
+    const updated = await http.post<AgentDetail>("/api/agentes", {
+      action,
+      cardId: card.id,
+      ...fields,
+      ...(action === "run" && { imageIds: card.imageIds }),
+    });
+    setDetail(updated);
+    if (action === "check" || action === "run") setEdits({});
+    await onChanged();
+  }
+
+  function attach(files: File[]) {
+    if (!editable || !files.length) return;
+    void perform(async () => {
+      if (card.imageIds.length + files.length > 10) throw new Error("Anexe até 10 imagens, contando o brinde.");
+      try {
+        for (const file of files) await http.post(cardPath + "/imagens", { image: await toImageDataUrl(file) });
+      } finally {
+        await onChanged();
+      }
+    });
+  }
+
+  const offer = detail ? { ...detail.offer, ...edits } : null;
+  if (offer && !card.imageIds.includes(offer.giftId)) offer.giftId = "";
+  function close() {
+    if (busy) return;
+    if (!editable || !dirty || !offer) return onClose();
+    void perform(async () => {
+      try {
+        if (Object.keys(edits).length) await submit("check", offer);
+        else await saveNotes();
+        onClose();
+      } catch (e) {
+        if (
+          await askConfirm({
+            title: "Não foi possível salvar",
+            message: (e instanceof Error ? e.message : "Erro ao salvar.") + " Sair e descartar alterações não salvas?",
+            confirmLabel: "Descartar",
+            cancelLabel: "Continuar editando",
+            danger: true,
+          })
+        )
+          onClose();
+      }
+    });
+  }
+
+  if (!detail || !offer)
+    return (
+      <Modal open title={card.title} onClose={onClose}>
+        {readError ? (
+          <p role="alert" className="text-sm text-red">
+            {readError}{" "}
+            <button
+              className="btn"
+              onClick={() => {
+                setReadError("");
+                setRetry((i) => i + 1);
+              }}
+            >
+              Tentar novamente
+            </button>
+          </p>
+        ) : (
+          <p role="status" className="text-sm text-ink-2">
+            Carregando oferta…
+          </p>
+        )}
+      </Modal>
+    );
+
+  const unfinished = detail.steps.some((s) => !s.done);
+  const complete = Boolean(offer.title.trim() && offer.country && offer.giftId && card.imageIds.length >= 2);
+  const ready = complete && detail.configured;
+  const set = (fields: Partial<AgentDetail["offer"]>) => setEdits((old) => ({ ...old, ...fields }));
+  const guard = busy || !editable;
+  const titleNode = (
+    <input
+      value={title}
+      onChange={(e) => setTitle(e.target.value)}
+      disabled={guard}
+      aria-label="Título da tarefa"
+      className="w-full bg-transparent text-lg font-semibold outline-none focus-visible:ring-2 focus-visible:ring-blue"
+    />
+  );
+  return (
+    <Modal open wide onClose={close} title={titleNode}>
+      <div
+        className="grid grid-cols-1 gap-5 text-sm [overflow-wrap:anywhere] md:grid-cols-[minmax(0,1fr)_240px]"
+        onPaste={(e) => {
+          const files = imagesFromClipboard(e.clipboardData);
+          if (files.length && editable) {
+            e.preventDefault();
+            attach(files);
+          }
+        }}
+      >
+        <div className="min-w-0 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="flex items-center gap-2 font-semibold">
+              <Bot size={18} className="text-blue" /> Operador de ofertas
+            </h2>
+            <AgentStatusBadge status={status} />
+          </div>
+          <fieldset className="grid min-w-0 grid-cols-2 gap-3" disabled={guard}>
+            <label className="col-span-2">
+              Nome do produto
+              <input
+                className="input mt-1"
+                maxLength={500}
+                value={offer.title}
+                onChange={(e) => set({ title: e.target.value })}
+              />
+            </label>
+            <label className="col-span-2">
+              País
+              <select className="input mt-1" value={offer.country} onChange={(e) => set({ country: e.target.value })}>
+                <option value="">Escolher país</option>
+                {Object.entries(countries).map(([key, label]) => (
+                  <option value={key} key={key}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="min-w-0">
+              Versão
+              <select className="input mt-1" value={offer.version} onChange={(e) => set({ version: e.target.value })}>
+                {Object.entries(versions).map(([key, label]) => (
+                  <option value={key} key={key}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="min-w-0">
+              Gênero
+              <select className="input mt-1" value={offer.gender} onChange={(e) => set({ gender: e.target.value })}>
+                <option value="masculino">Masculino</option>
+                <option value="feminino">Feminino</option>
+              </select>
+            </label>
+          </fieldset>
+
+          <section className="space-y-2 border-t border-line pt-3">
+            <div className="flex items-center justify-between gap-1">
+              <h3 className="font-semibold">Produto e brinde</h3>
+              {editable && (
+                <button className="btn h-10" disabled={busy} onClick={() => input.current?.click()}>
+                  <ImagePlus size={16} /> Anexar
+                </button>
+              )}
+              <input
+                type="file"
+                ref={input}
+                accept="image/*"
+                className="hidden"
+                multiple
+                onChange={(e) => {
+                  attach(Array.from(e.target.files ?? []));
+                  e.target.value = "";
+                }}
+              />
+            </div>
+            {editable && (
+              <p className="text-xs leading-relaxed text-ink-2">
+                Anexe as fotos e selecione a do brinde. As demais serão usadas para o produto.
+              </p>
+            )}
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+              {card.imageIds.map((id, i) => (
+                <div key={id} className="relative">
+                  <button
+                    type="button"
+                    aria-pressed={offer.giftId === id}
+                    disabled={guard}
+                    onClick={() => set({ giftId: id })}
+                    className={`w-full overflow-hidden rounded-xl border ${offer.giftId === id ? "border-blue bg-blue/10 text-blue" : "border-line bg-well text-ink-2"}`}
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img alt={`Foto ${i + 1}`} src={imageUrl(id)} className="h-20 w-full object-contain" />
+                    <span className="flex h-8 items-center justify-center gap-1 text-xs">
+                      {offer.giftId === id ? (
+                        <>
+                          <Gift size={14} /> Brinde
+                        </>
+                      ) : (
+                        "Produto"
+                      )}
+                    </span>
+                  </button>
+                  {editable && (
+                    <button
+                      aria-label={`Remover foto ${i + 1}`}
+                      className="btn absolute top-1 right-1 h-8 w-8 bg-surface p-0"
+                      disabled={busy}
+                      onClick={() =>
+                        void perform(async () => {
+                          await http.del(cardPath + "/imagens", { imageId: id });
+                          if (offer.giftId === id) set({ giftId: "" });
+                          await onChanged();
+                        })
+                      }
+                    >
+                      <X size={15} />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </section>
+
+          <section className="space-y-2 border-t border-line pt-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="font-semibold">Suas etapas</h3>
+              {editable && !addingStep && (
+                <button disabled={busy} className="btn h-10" onClick={() => setAddingStep(true)}>
+                  <Plus size={16} /> Nova etapa
+                </button>
+              )}
+            </div>
+            <p className="text-xs leading-relaxed text-ink-2">
+              Depois do envio, o agente cria uma tarefa por vez no seu quadro. Conclua cada uma para ele continuar.
+            </p>
+            <ol className="space-y-2">
+              {detail.steps.map((s, i) => (
+                <li key={s.id} className="flex items-center gap-3 rounded-xl border border-line bg-well p-3">
+                  <span className="text-xs tabular-nums text-ink-3">
+                    {s.done ? <Check size={16} className="text-green" aria-label="Concluída" /> : i + 1}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    {s.cardId ? (
+                      <Link
+                        href={`/quadros/${s.boardId}?card=${s.cardId}`}
+                        className="font-medium text-blue hover:underline"
+                      >
+                        {s.title} <ArrowUpRight size={14} className="inline" />
+                      </Link>
+                    ) : (
+                      s.title
+                    )}
+                    <p className="text-xs text-ink-3">
+                      {s.boardName} · {s.listName}
+                    </p>
+                  </div>
+                  {editable && (
+                    <button
+                      className="btn btn-ghost h-10 w-10 p-0"
+                      disabled={busy}
+                      aria-label={`Remover etapa ${i + 1}`}
+                      onClick={() => void perform(() => submit("removeStep", { stepId: s.id }))}
+                    >
+                      <X size={15} />
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ol>
+            {addingStep && editable && (
+              <form
+                className="space-y-3 rounded-xl border border-line bg-well p-3"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void perform(async () => {
+                    await submit("step", { title: stepTitle.trim(), listId });
+                    setStepTitle("");
+                    setAddingStep(false);
+                  });
+                }}
+              >
+                <label className="block">
+                  O que você precisa fazer?
+                  <input
+                    className="input mt-1"
+                    required
+                    disabled={busy}
+                    autoFocus
+                    value={stepTitle}
+                    maxLength={200}
+                    placeholder="Ex. Conferir o preço do produto"
+                    onChange={(e) => setStepTitle(e.target.value)}
+                  />
+                </label>
+                <label className="block">
+                  Quadro e lista
+                  <select
+                    required
+                    disabled={busy}
+                    className="input mt-1"
+                    value={listId}
+                    onChange={(e) => setListId(e.target.value)}
+                  >
+                    <option value="">Escolher destino</option>
+                    {detail.destinations.map((b) => (
+                      <optgroup key={b.id} label={b.name}>
+                        {b.lists
+                          .filter((l) => l.kind !== "done")
+                          .map((l) => (
+                            <option key={l.id} value={l.id}>
+                              {b.name} · {l.name}
+                            </option>
+                          ))}
+                      </optgroup>
+                    ))}
+                  </select>
+                </label>
+                {!detail.destinations.length && (
+                  <p className="text-xs text-orange">
+                    Crie uma lista em um quadro pessoal de tarefas para incluir uma etapa.
+                  </p>
+                )}
+                <div className="flex flex-wrap justify-end gap-2">
+                  <button type="button" disabled={busy} className="btn btn-ghost" onClick={() => setAddingStep(false)}>
+                    Cancelar
+                  </button>
+                  <button type="submit" disabled={busy || !stepTitle.trim() || !listId} className="btn">
+                    Adicionar etapa
+                  </button>
+                </div>
+              </form>
+            )}
+          </section>
+        </div>
+
+        <aside className="min-w-0 space-y-4">
+          <section aria-label="Execução da tarefa" className="space-y-3 rounded-2xl border border-line bg-well p-3">
+            <p role="status" className="text-sm text-ink-2">
+              {busy ? "Atualizando tarefa…" : detail.message || "Revise os dados antes de enviar."}
+            </p>
+            {editable && !detail.configured && (
+              <p className="text-xs leading-relaxed text-orange">
+                Easefy sem configuração. Você pode iniciar suas etapas. O preparo final depende da conexão.
+              </p>
+            )}
+            {editable && !complete && (
+              <p className="text-xs leading-relaxed text-ink-2">
+                Para preparar a oferta, informe produto e país, anexe ao menos duas fotos e marque o brinde.
+              </p>
+            )}
+            {editable && (
+              <button
+                className="btn min-h-10 w-full"
+                disabled={busy}
+                onClick={() =>
+                  void perform(async () => {
+                    await submit("check", offer);
+                    notify("Dados salvos e revisados no Onerundred.");
+                  })
+                }
+              >
+                Salvar e revisar
+              </button>
+            )}
+            {editable && (
+              <button
+                className="btn btn-primary min-h-10 w-full"
+                disabled={busy || addingStep || Boolean(readError) || (!unfinished && !ready)}
+                onClick={() =>
+                  void perform(async () => {
+                    if (
+                      await askConfirm({
+                        title: "Enviar ao agente?",
+                        message:
+                          `${offer.title || title} ${countries[offer.country] ? "· " + countries[offer.country] : ""}\n\n` +
+                          (ready
+                            ? (unfinished
+                                ? "Após suas etapas, o agente enviará os dados e as fotos ao Easefy. "
+                                : "O agente enviará os dados e as fotos ao Easefy. ") +
+                              "O preparo do rascunho pode consumir créditos. A geração de imagens e a publicação ficam para sua revisão."
+                            : "O agente vai iniciar suas etapas. Ao final, revise as pendências e envie novamente para autorizar o preparo pago no Easefy."),
+                        confirmLabel: "Enviar ao agente",
+                      })
+                    )
+                      await submit("run", offer);
+                  })
+                }
+              >
+                <Send size={15} /> Enviar ao agente
+              </button>
+            )}
+            {(status === "waiting" || status === "queued") && (
+              <button className="btn w-full" disabled={busy} onClick={() => void perform(() => submit("cancel"))}>
+                Cancelar envio
+              </button>
+            )}
+            {status === "uncertain" && (
+              <ResolveOffer
+                busy={busy}
+                resolve={(url) => void perform(() => submit("resolve", { url }))}
+                reset={() => void perform(() => submit("reset", { confirmed: true }))}
+              />
+            )}
+            {detail.url && (
+              <a className="btn btn-primary w-full" href={detail.url} target="_blank" rel="noopener noreferrer">
+                Revisar no Easefy <ArrowUpRight size={15} />
+              </a>
+            )}
+            {(error || readError) && (
+              <p role="alert" className="text-sm text-red">
+                {error || readError}
+              </p>
+            )}
+            {readError && (
+              <button className="btn w-full" disabled={busy} onClick={() => setRetry((i) => i + 1)}>
+                Tentar novamente
+              </button>
+            )}
+          </section>
+          <label className="block">
+            Lista
+            <select
+              className="input mt-1"
+              value={card.listId}
+              disabled={busy || status === "done"}
+              onChange={(e) => {
+                const toListId = e.target.value;
+                void perform(async () => {
+                  await http.post("/api/cards/move", { cardId: card.id, toListId, toIndex: 0 });
+                  await onChanged();
+                });
+              }}
+            >
+              {lists
+                .filter((l) => l.kind !== "done" || card.listId === l.id)
+                .map((l) => (
+                  <option key={l.id} value={l.id}>
+                    {l.name}
+                  </option>
+                ))}
+            </select>
+          </label>
+          <label className="block">
+            Descrição
+            <textarea
+              className="input mt-1 min-h-28 resize-y"
+              value={description}
+              disabled={guard}
+              onChange={(e) => setDescription(e.target.value)}
+            />
+          </label>
+          {editable && notesChanged && (
+            <button className="btn w-full" disabled={busy} onClick={() => void perform(saveNotes)}>
+              Salvar título e descrição
+            </button>
+          )}
+          {(editable || status === "done") && (
+            <div className="flex flex-wrap gap-2">
+              {editable && (
+                <button
+                  className="btn"
+                  disabled={busy}
+                  onClick={() =>
+                    void perform(async () => {
+                      await saveNotes();
+                      await onCopy();
+                    })
+                  }
+                >
+                  <Copy size={14} /> Copiar
+                </button>
+              )}
+              <button
+                className="btn"
+                disabled={busy}
+                onClick={() =>
+                  void perform(async () => {
+                    if (editable && Object.keys(edits).length) await submit("check", offer);
+                    else await saveNotes();
+                    await onArchive();
+                    onClose();
+                  })
+                }
+              >
+                <Archive size={14} /> Arquivar
+              </button>
+              <button
+                className="btn btn-ghost text-red"
+                disabled={busy}
+                onClick={() =>
+                  void perform(async () => {
+                    if (
+                      !(await askConfirm({
+                        title: "Excluir tarefa?",
+                        message: card.title,
+                        danger: true,
+                        confirmLabel: "Excluir",
+                      }))
+                    )
+                      return;
+                    await http.del(cardPath);
+                    onClose();
+                    await onChanged();
+                  })
+                }
+              >
+                <Trash2 size={14} /> Excluir
+              </button>
+            </div>
+          )}
+        </aside>
+      </div>
+    </Modal>
+  );
+}

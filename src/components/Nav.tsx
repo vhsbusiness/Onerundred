@@ -1,6 +1,6 @@
 "use client";
 
-import { Archive, Dumbbell, Utensils, Bell, ChevronDown, ChevronsLeft, ChevronsRight, Gamepad2, LayoutDashboard, LogOut, Moon, Settings, ShieldCheck, SquareKanban, Wallet, Sun, Target, UserRound } from "lucide-react";
+import { Orbit, Archive, Dumbbell, Utensils, Bell, ChevronDown, ChevronsLeft, ChevronsRight, Gamepad2, LayoutDashboard, LogOut, Moon, Settings, ShieldCheck, SquareKanban, Wallet, Sun, Target, UserRound } from "lucide-react";
 import { useFavoriteBoards } from "@/components/boards/FavoriteBoards";
 import { useFavoriteProjects } from "@/components/metas/FavoriteProjects";
 import { BoardIcon } from "@/components/boards/BoardIcon";
@@ -161,6 +161,9 @@ function UserMenu({ me, placement = "down" }: { me: MeDTO; placement?: "down" | 
           <Link href="/configuracoes" onClick={() => setOpen(false)} className="flex items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-fill-2 md:hidden">
             <Settings size={14} className="text-ink-3" /> Configurações
           </Link>
+          {me.role === "admin" && <Link href="/agentes" onClick={() => setOpen(false)} className="flex items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-fill-2 md:hidden">
+            <Orbit size={14} className="text-blue" /> Agentes
+          </Link>}
           {me.role === "admin" && (
             <Link
               href="/admin"
@@ -361,7 +364,7 @@ export function Nav() {
 
   if (pathname === "/login") return null;
 
-  const allTabs = me?.role === "admin" ? [...tabs, { href: "/admin", label: "Admin", short: "Admin", icon: ShieldCheck }] : tabs;
+  const allTabs = me?.role === "admin" ? [...tabs.slice(0, 2), { href: "/agentes", label: "Agentes", short: "Agentes", icon: Orbit }, ...tabs.slice(2), { href: "/admin", label: "Admin", short: "Admin", icon: ShieldCheck }] : tabs;
   const isActive = (href: string) => (href === "/" ? pathname === "/" : pathname.startsWith(href));
 
   return (

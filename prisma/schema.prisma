@@ -176,7 +176,48 @@ model List {
   @@index([boardId])
 }
 
+model AgentJob {
+  cardId    String   @id
+  card      Card     @relation(fields: [cardId], references: [id], onDelete: Cascade)
+  status    String   @default("draft")
+  message   String   @default("")
+  url       String?
+  options   String   @default("")
+  updatedAt DateTime @updatedAt
+  steps     AgentStep[]
+  events    AgentEvent[]
+
+  @@index([status, updatedAt])
+}
+
+// Keep the original destination and card IDs if a personal card/list disappears.
+// Missing or moved steps block execution, they never signal completion.
+model AgentStep {
+  id       String @id @default(cuid())
+  jobId    String
+  job      AgentJob @relation(fields: [jobId], references: [cardId], onDelete: Cascade)
+  position Int
+  title    String
+  boardId  String
+  listId   String
+  cardId   String? @unique
+  done     Boolean @default(false)
+
+  @@unique([jobId, position])
+}
+
+model AgentEvent {
+  id        String   @id @default(cuid())
+  jobId     String
+  job       AgentJob @relation(fields: [jobId], references: [cardId], onDelete: Cascade)
+  message   String
+  createdAt DateTime @default(now())
+
+  @@index([jobId, createdAt])
+}
+
 model Card {
+  agent            AgentJob?
   originBoardId    String?
   originBoard      Board? @relation("CardCreationBoard", fields: [originBoardId], references: [id], onDelete: SetNull)
   id               String        @id @default(cuid())

@@ -16,6 +16,8 @@ export interface WorkSessionDTO extends SessionDTO { breaks: WorkBreak[]; ms: nu
 export interface CardLabel { name: string; color: "orange" | "green" | "blue" | "red"; }
 
 export interface CardDTO {
+  agentParent?: { boardId: string; cardId: string };
+  agent?: import("./agent-types").AgentInfo | null;
   labels: CardLabel[];
   id: string;
   listId: string;
@@ -107,9 +109,10 @@ export interface MindNodeDTO {
   y: number;
 }
 
-export type BoardType = "tasks" | "organization" | "mindmap";
+export type BoardType = "agents" | "tasks" | "organization" | "mindmap";
 
 export interface BoardDTO {
+  canUseAgents?: boolean;
   symbol: string | null;
   mindNodes: MindNodeDTO[];
   mindFoldedIds: string[];

@@ -5,6 +5,10 @@
 export async function register() {
   if (process.env.NEXT_RUNTIME !== "nodejs") return;
   if (process.env.NEXT_PHASE === "phase-production-build") return;
+  if (process.env.DISABLE_AGENT_SCHEDULER !== "1") {
+    const { startAgentWorker } = await import("./lib/agent-worker");
+    startAgentWorker();
+  }
   if (process.env.DISABLE_NOTIFICATION_SCHEDULER === "1") return;
 
   const g = globalThis as unknown as { __onerundredScheduler?: ReturnType<typeof setInterval> };

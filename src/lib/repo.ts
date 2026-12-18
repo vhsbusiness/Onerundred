@@ -1,3 +1,5 @@
+import { personalKeyRequest } from "./board-scope";
+import { ensureAgentBoard, fixedAgentBoard } from "./agent-board";
 import { MAX_CHECKLIST_ITEMS, MAX_CHECKLIST_TEXT, type NewChecklistItem } from "./checklist-input";
 import { mindFoldKey, readMindFolds } from "./mind-fold-state";
 import { MIND_TITLE_MAX_LENGTH } from "./mind-title";
@@ -75,6 +77,7 @@ interface CardRow {
   checklist?: { id: string; text: string; done: boolean; position: number }[];
   postponements?: { dayKey: string }[];
   recurring?: { id: string; listId: string; title: string; weekdays: string; active: boolean } | null;
+  agent?: {status:string; message:string; url:string|null} | null;
   images?: { id: string }[];
 }
 
@@ -106,6 +109,7 @@ export function serializeCard(c: CardRow): CardDTO {
   const closed = c.sessions.filter((s) => s.endedAt);
   const running = c.sessions.find((s) => !s.endedAt);
   return {
+    agent: c.agent as CardDTO["agent"],
     id: c.id,
     listId: c.listId,
     title: c.title,
@@ -132,6 +136,7 @@ export function serializeCard(c: CardRow): CardDTO {
 }
 
 export const cardInclude = {
+  agent: { select: {status:true, message:true, url:true} },
   sessions: true,
   images: { select: { id: true }, orderBy: { createdAt: "asc" } },
   checklist: { orderBy: { position: "asc" } },
@@ -143,7 +148,11 @@ export const cardInclude = {
 
 /** Filtro Prisma: quadros que o usuário possui ou dos quais é membro. */
 export function boardAccess(userId: string) {
-  return { OR: [{ userId }, { members: { some: { userId } } }] };
+  return { OR: [
+    { userId, type: { not: "agents" } },
+    { members: { some: { userId } }, type: { not: "agents" } },
+    ...(personalKeyRequest.getStore() ? [] : [{ userId, type: "agents", user: { role: "admin", active: true } }]),
+  ] };
 }
 
 export function taskBoardAccess(userId: string) {
@@ -162,12 +171,15 @@ async function ownedList(id: string, userId: string) {
   return list;
 }
 
-async function ownedCard(id: string, userId: string) {
+async function ownedCard(id: string, userId: string, edit?: "fields" | "remove") {
   const card = await prisma.card.findFirst({
     where: { id, list: { board: boardAccess(userId) } },
-    include: { list: { include: { board: true } } },
+    include: { agent: {select:{status:true}}, list: { include: { board: true } } },
   });
   if (!card) throw new ApiError(404, "Tarefa não encontrada");
+  if (edit && card.agent && !["draft","error"].includes(card.agent.status) && !(edit==="remove" && card.agent.status==="done")) {
+    throw new ApiError(409, "A demanda está protegida. Cancele o envio antes de editar.");
+  }
   return card;
 }
 
@@ -308,6 +320,7 @@ export async function createRecurring(
   input: { listId: string; title: string; description?: string; priority?: number; estimatedMinutes?: number | null; weekdays: number[] },
 ): Promise<{ recurring: RecurringDTO; card: CardDTO | null }> {
   const list = await ownedList(input.listId, userId);
+  fixedAgentBoard(list.board);
   if (list.board.type === "organization") throw new ApiError(400, "Quadros de organização não usam tarefas contínuas");
   if (list.kind === "done") throw new ApiError(400, "Escolha uma lista que não seja a de feitas");
   const days = [...new Set(input.weekdays.filter((d) => Number.isInteger(d) && d >= 0 && d <= 6))].sort((a, b) => a - b);
@@ -350,6 +363,7 @@ export async function updateRecurring(
   if (data.active !== undefined) patch.active = data.active;
   if (data.listId) {
     const list = await ownedList(data.listId, userId);
+    fixedAgentBoard(list.board);
     if (list.kind === "done") throw new ApiError(400, "Escolha uma lista que não seja a de feitas");
     patch.listId = list.id;
   }
@@ -444,7 +458,7 @@ export async function undoLast(userId: string): Promise<{ label: string } | null
 /* ───────────────────────── Quadros ───────────────────────── */
 
 export async function ensureDefaultBoard(userId: string): Promise<void> {
-  const count = await prisma.board.count({ where: { userId } });
+  const count = await prisma.board.count({ where: { userId, type: { not: "agents" } } });
   if (count > 0) return;
   await prisma.board.create({
     data: {
@@ -514,7 +528,7 @@ export async function setFavoriteBoards(userId: string, ids: string[]) {
 /** Quadros acessíveis com as listas, para mover tarefas e listas entre quadros. */
 export async function listBoardLists(userId: string): Promise<BoardListsDTO[]> {
   const boards = await prisma.board.findMany({
-    where: { ...boardAccess(userId), type: { not: "mindmap" } },
+    where: { ...boardAccess(userId), type: { in: ["tasks", "organization"] } },
     orderBy: { position: "asc" },
     include: { lists: { orderBy: { position: "asc" }, select: { id: true, name: true, kind: true } } },
   });
@@ -525,6 +539,8 @@ export async function listBoardLists(userId: string): Promise<BoardListsDTO[]> {
 export async function moveListToBoard(listId: string, userId: string, toBoardId: string): Promise<void> {
   const list = await ownedList(listId, userId);
   const board = await ownedBoard(toBoardId, userId);
+  fixedAgentBoard(list.board);
+  fixedAgentBoard(board);
   if (board.type === "mindmap") throw new ApiError(400, "Mapas mentais não recebem listas");
   if (list.boardId === board.id) return;
   const count = await prisma.list.count({ where: { boardId: board.id } });
@@ -538,6 +554,7 @@ export async function moveListToBoard(listId: string, userId: string, toBoardId:
 
 export async function listBoards(userId: string): Promise<BoardSummary[]> {
   await ensureDefaultBoard(userId);
+  if (!personalKeyRequest.getStore()) await ensureAgentBoard(userId);
   await runMaintenance();
   const today = todayKey();
   const { start, end } = dayRange(today);
@@ -639,8 +656,16 @@ export async function getBoard(id: string, userId: string): Promise<BoardDTO> {
     },
   });
   if (!board) throw new ApiError(404, "Quadro não encontrado");
+  const admin = !personalKeyRequest.getStore() && (board.type === "mindmap" || (board.type === "tasks" && board.userId === userId)) &&
+    !!(await prisma.user.findFirst({ where: { id: userId, active: true, role: "admin" }, select: { id: true } }));
+  const personalSteps = admin && board.type === "tasks" ? await prisma.agentStep.findMany({
+    where: { boardId: board.id, cardId: { not: null }, job: { card: { archivedAt:null, list: { board: { userId, type:"agents" } } } } },
+    select: { cardId:true, jobId:true, job:{select:{card:{select:{list:{select:{boardId:true}}}}}} },
+  }) : [];
+  const parents = new Map(personalSteps.map(step=>[step.cardId, {boardId:step.job.card.list.boardId,cardId:step.jobId}]));
   return {
     id: board.id,
+    canUseAgents: board.type === "agents" || (board.type === "mindmap" && admin),
     type: board.type as BoardType,
     symbol: board.symbol,
     name: board.name,
@@ -671,7 +696,7 @@ export async function getBoard(id: string, userId: string): Promise<BoardDTO> {
         position: l.position,
         priority: l.priority,
         kind: l.kind as ListKind,
-        cards: l.cards.map(serializeCard),
+        cards: l.cards.map(card => ({...serializeCard(card), agentParent:parents.get(card.id)})),
       }),
     ),
   };
@@ -679,6 +704,7 @@ export async function getBoard(id: string, userId: string): Promise<BoardDTO> {
 
 export async function updateBoard(id: string, userId: string, data: { name?: string; type?: BoardType; symbol?: string | null }) {
   const board = await ownedBoard(id, userId);
+  fixedAgentBoard(board);
   if (data.type && board.type === "mindmap") throw new ApiError(400, "O formato do mapa mental é fixo");
   if (data.type && data.type !== board.type && board.userId !== userId) throw new ApiError(403, "Só o dono pode mudar o tipo do quadro");
   await prisma.$transaction(async (tx) => {
@@ -702,6 +728,7 @@ export async function saveMindFolds(boardId: string, userId: string, foldedIds: 
 export async function deleteBoard(id: string, userId: string) {
   const board = await prisma.board.findFirst({ where: { id, userId } });
   if (!board) throw new ApiError(403, "Só o dono pode excluir o quadro");
+  fixedAgentBoard(board);
   await prisma.$transaction([
     prisma.board.delete({ where: { id } }),
     prisma.setting.deleteMany({ where: { userId, key: mindFoldKey(id) } }),
@@ -715,6 +742,7 @@ export async function createList(
   input: { boardId: string; name: string; priority?: number; kind?: ListKind },
 ) {
   const board = await ownedBoard(input.boardId, userId);
+  fixedAgentBoard(board);
   if (board.type === "mindmap") throw new ApiError(400, "Mapas mentais não usam listas");
   const max = await prisma.list.aggregate({
     where: { boardId: input.boardId },
@@ -737,6 +765,7 @@ export async function updateList(
   data: { name?: string; priority?: number; kind?: ListKind; toIndex?: number },
 ) {
   const list = await ownedList(id, userId);
+  fixedAgentBoard(list.board);
   const { toIndex, ...rest } = data;
   await prisma.list.update({ where: { id }, data: rest });
 
@@ -756,6 +785,7 @@ export async function updateList(
 /** Duplica a lista (nome, prioridade, tipo) com as tarefas abertas, logo à direita da original. */
 export async function copyList(id: string, userId: string) {
   const list = await ownedList(id, userId);
+  fixedAgentBoard(list.board);
   const cards = await prisma.card.findMany({
     where: { listId: id, archivedAt: null },
     orderBy: { position: "asc" },
@@ -799,6 +829,7 @@ export async function copyList(id: string, userId: string) {
 /** Move todas as tarefas abertas de uma lista para o fim de outra lista do mesmo quadro. */
 export async function moveAllCards(fromListId: string, toListId: string, userId: string) {
   const from = await ownedList(fromListId, userId);
+  fixedAgentBoard(from.board);
   const to = await ownedList(toListId, userId);
   if (from.boardId !== to.boardId) throw new ApiError(400, "As listas precisam ser do mesmo quadro");
   if (from.id === to.id) return 0;
@@ -833,6 +864,7 @@ export async function moveAllCards(fromListId: string, toListId: string, userId:
 /** Puxa para esta lista todas as tarefas abertas de uma prioridade, vindas das outras listas do quadro. */
 export async function pullByPriority(listId: string, priority: number, userId: string) {
   const target = await ownedList(listId, userId);
+  fixedAgentBoard(target.board);
   const cards = await prisma.card.findMany({
     where: {
       priority,
@@ -867,6 +899,7 @@ export async function pullByPriority(listId: string, priority: number, userId: s
 /** Arquiva todas as tarefas da lista (concluídas ou não). Elas continuam na aba Arquivadas. */
 export async function archiveAllCards(listId: string, userId: string) {
   const list = await ownedList(listId, userId);
+  fixedAgentBoard(list.board);
   const now = new Date();
   const ids = (await prisma.card.findMany({ where: { listId, archivedAt: null }, select: { id: true } })).map((c) => c.id);
   await prisma.taskSession.updateMany({
@@ -886,6 +919,7 @@ export async function archiveAllCards(listId: string, userId: string) {
 /** Reordena as tarefas abertas de uma lista na ordem dada (ids), guardando a ordem anterior para desfazer. */
 export async function reorderListCards(listId: string, userId: string, orderedIds: string[], label: string): Promise<number> {
   const list = await ownedList(listId, userId);
+  fixedAgentBoard(list.board);
   const cards = await prisma.card.findMany({ where: { listId: list.id, archivedAt: null }, orderBy: { position: "asc" } });
   const byId = new Map(cards.map((c) => [c.id, c]));
   const seen = new Set<string>();
@@ -900,7 +934,7 @@ export async function reorderListCards(listId: string, userId: string, orderedId
 }
 
 export async function deleteList(id: string, userId: string) {
-  await ownedList(id, userId);
+  fixedAgentBoard((await ownedList(id, userId)).board);
   await prisma.list.delete({ where: { id } });
 }
 
@@ -918,6 +952,7 @@ export async function createCard(
   },
 ): Promise<CardDTO> {
   const list = await ownedList(input.listId, userId);
+  if (list.kind === "done") fixedAgentBoard(list.board);
   const max = await prisma.card.aggregate({
     where: { listId: input.listId },
     _max: { position: true },
@@ -930,7 +965,8 @@ export async function createCard(
       originBoardId: list.boardId,
       title: input.title,
       description: input.description ?? "",
-      priority: input.priority ?? 2,
+      priority: list.board.type === "agents" ? list.priority : input.priority ?? 2,
+      ...(list.board.type === "agents" ? {agent:{create:{events:{create:{message:"Demanda criada no quadro."}}}}} : {}),
       estimatedMinutes: input.estimatedMinutes ?? null,
       scheduledFor,
       position: (max._max.position ?? -1) + 1,
@@ -962,7 +998,7 @@ export async function updateCard(
     scheduledFor?: string;
   },
 ): Promise<CardDTO> {
-  const existing = await ownedCard(id, userId);
+  const existing = await ownedCard(id, userId, "fields");
   const { labels, ...fields } = data;
   const parsed = labels !== undefined ? parseLabels(labels) : undefined;
   const card = await prisma.$transaction(async (tx) => {
@@ -983,13 +1019,15 @@ export async function updateCard(
 }
 
 export async function deleteCard(id: string, userId: string) {
-  await ownedCard(id, userId);
-  await prisma.card.delete({ where: { id } });
+  const card = await ownedCard(id, userId, "remove");
+  const removed = await prisma.card.deleteMany({where:{id, ...(card.list.board.type === "agents" ? { OR: [{agent:null},{agent:{status:{in:["draft","error","done"]}}}] } : {})}});
+  if (!removed.count) throw new ApiError(409, "Confira o status da demanda.");
 }
 
 /** Duplica a tarefa logo abaixo da original (sem o tempo cronometrado). */
 export async function copyCard(userId: string, cardId: string): Promise<CardDTO> {
   const card = await ownedCard(cardId, userId);
+  if (card.list.kind === "done") fixedAgentBoard(card.list.board);
   const siblings = await prisma.card.findMany({
     where: { listId: card.listId, archivedAt: null },
     orderBy: { position: "asc" },
@@ -1024,19 +1062,19 @@ export async function copyCard(userId: string, cardId: string): Promise<CardDTO>
   await prisma.$transaction(
     ordered.map((c, i) => prisma.card.update({ where: { id: c.id }, data: { position: i } })),
   );
-  await recordUndo(userId, `copiar a tarefa "${card.title}"`, { kind: "deleteCard", cardId: created.id });
+  if (card.list.board.type !== "agents") await recordUndo(userId, `copiar a tarefa "${card.title}"`, { kind: "deleteCard", cardId: created.id });
   return getCard(created.id, userId);
 }
 
 /** Arquiva a tarefa (concluída ou não); ela some do quadro e fica em Arquivadas. */
 export async function archiveCard(userId: string, cardId: string): Promise<void> {
-  const card = await ownedCard(cardId, userId);
+  const card = await ownedCard(cardId, userId, "remove");
   const now = new Date();
   await prisma.$transaction([
     prisma.taskSession.updateMany({ where: { cardId, endedAt: null }, data: { endedAt: now } }),
-    prisma.card.update({ where: { id: cardId }, data: { archivedAt: now } }),
+    prisma.card.update({ where: { id: cardId, OR: [{agent:null},{agent:{status:{in:["draft","error","done"]}}}] }, data: { archivedAt: now } }),
   ]);
-  await recordUndo(userId, `arquivar a tarefa "${card.title}"`, { kind: "unarchiveCards", cardIds: [cardId] });
+  if (card.list.board.type !== "agents") await recordUndo(userId, `arquivar a tarefa "${card.title}"`, { kind: "unarchiveCards", cardIds: [cardId] });
 }
 
 /** Ajustes de estado ao entrar numa lista de determinado tipo. */
@@ -1099,6 +1137,10 @@ export async function moveCard(userId: string, cardId: string, toListId: string,
   const card = await ownedCard(cardId, userId);
   // Pode ser uma lista de outro quadro: a tarefa é transferida junto com histórico e checklist.
   const target = await ownedList(toListId, userId);
+  if (card.list.board.type === "agents" || target.board.type === "agents") {
+    if (target.boardId !== card.list.boardId || target.kind === "done" || card.list.kind === "done")
+      throw new ApiError(409, "Mova demandas somente entre as filas principais e secundárias.");
+  }
 
   const fromListId = card.listId;
   const postponedBefore = (await prisma.cardPostponement.count({ where: { cardId } })) > 0;
@@ -1111,10 +1153,10 @@ export async function moveCard(userId: string, cardId: string, toListId: string,
 
   const ops = ordered.map((c, i) =>
     prisma.card.update({
-      where: { id: c.id },
+      where: { id: c.id, ...(c.id === cardId && target.board.type==="agents" ? {completedAt:null} : {}) },
       data:
         c.id === cardId
-          ? { listId: toListId, position: i, ...kindEffects(target, card, fromListId !== toListId, postponedBefore) }
+          ? { listId: toListId, position: i, ...(target.board.type==="agents" ? {priority:target.priority}:{}), ...kindEffects(target, card, fromListId !== toListId, postponedBefore) }
           : { position: i },
     }),
   );
@@ -1142,6 +1184,7 @@ export async function moveCard(userId: string, cardId: string, toListId: string,
 /** Marca como concluída: move para a lista "Feitas" do quadro, se existir. */
 export async function completeCard(userId: string, cardId: string): Promise<CardDTO> {
   const card = await ownedCard(cardId, userId);
+  fixedAgentBoard(card.list.board);
   await stopTaskTimer(userId, cardId);
 
   const doneList = await prisma.list.findFirst({
@@ -1165,6 +1208,7 @@ export async function completeCard(userId: string, cardId: string): Promise<Card
  */
 export async function reopenCard(userId: string, cardId: string): Promise<CardDTO> {
   const card = await ownedCard(cardId, userId);
+  fixedAgentBoard(card.list.board);
 
   await prisma.card.update({
     where: { id: cardId },
@@ -1264,7 +1308,7 @@ export async function removeChecklistItem(userId: string, cardId: string, itemId
 }
 
 export async function addCardImage(userId: string, cardId: string, data: string): Promise<CardDTO> {
-  await ownedCard(cardId, userId);
+  await ownedCard(cardId, userId, "fields");
   if (!/^data:image\/(jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(data)) throw new ApiError(400, "Imagem inválida");
   if (data.length > MAX_CARD_IMAGE_CHARS) throw new ApiError(400, "Imagem grande demais (máx. 500 KB)");
   const count = await prisma.cardImage.count({ where: { cardId } });
@@ -1274,7 +1318,7 @@ export async function addCardImage(userId: string, cardId: string, data: string)
 }
 
 export async function removeCardImage(userId: string, cardId: string, imageId: string): Promise<CardDTO> {
-  await ownedCard(cardId, userId);
+  await ownedCard(cardId, userId, "fields");
   await prisma.cardImage.deleteMany({ where: { id: imageId, cardId } });
   return getCard(cardId, userId);
 }
@@ -1292,6 +1336,7 @@ export async function getCardImage(userId: string, imageId: string): Promise<{ d
 
 export async function startTaskTimer(userId: string, cardId: string): Promise<CardDTO> {
   const card = await ownedCard(cardId, userId);
+  fixedAgentBoard(card.list.board);
   if (card.list.board.type === "organization") throw new ApiError(400, "Quadros de organização não usam cronômetros");
   const now = new Date();
   await prisma.$transaction([

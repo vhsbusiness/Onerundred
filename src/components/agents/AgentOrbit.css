@@ -1,0 +1,184 @@
+.agent-orbit-view {
+  width: 100%;
+  height: 100%;
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  user-select: none;
+  container-type: size;
+  color: var(--orbit-light);
+  background:
+    radial-gradient(ellipse 33% 50% at 15% 32%, color-mix(in srgb, var(--orbit-sun) 20%, transparent), transparent 58%),
+    radial-gradient(ellipse 39% 56% at 18% 35%, color-mix(in srgb, var(--orbit-pink) 17%, transparent), transparent 68%),
+    radial-gradient(ellipse 34% 62% at 35% 44%, color-mix(in srgb, var(--orbit-violet) 20%, transparent), transparent 75%),
+    radial-gradient(ellipse 50% 65% at 70% 74%, color-mix(in srgb, var(--orbit-blue) 21%, transparent), transparent 75%),
+    radial-gradient(ellipse 40% 38% at 83% 80%, color-mix(in srgb, var(--orbit-ice) 12%, transparent), transparent 70%),
+    var(--orbit-night);
+}
+.agent-orbit-scene {
+  --radius: min(16cqw, 17cqh);
+  --rx: 36cqw;
+  --ry: 32cqh;
+  position: absolute;
+  inset: 0;
+  cursor: grab;
+  touch-action: pan-y pinch-zoom;
+}
+.agent-orbit-scene:active,
+.agent-orbit-scene:active .agent-orbit-agent {
+  cursor: grabbing;
+}
+.agent-orbit-scene::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  opacity: .38;
+  background:
+    radial-gradient(circle, var(--orbit-ice) .55px, transparent 1px) 0 0 / 137px 109px,
+    radial-gradient(circle, var(--orbit-light) .6px, transparent 1px) 14px 41px / 203px 173px,
+    radial-gradient(circle, var(--orbit-light) .5px, transparent 1px) 55px 15px / 89px 123px;
+  mask-image: linear-gradient(126deg, transparent, black 30%, transparent 68%, black);
+}
+.agent-orbit-sky {
+  position: absolute;
+  inset: 0;
+  fill: none;
+}
+.agent-orbit-rings ellipse {
+  cx: 50%;
+  cy: 50%;
+  rx: var(--rx);
+  ry: var(--ry);
+}
+.agent-orbit-signal {
+  filter: drop-shadow(0 0 3px var(--orbit-ice)) drop-shadow(0 0 9px var(--orbit-blue));
+}
+.agent-orbit-halo, .agent-orbit-agent {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  border-radius: 50%;
+  touch-action: none;
+}
+.agent-orbit-halo {
+  width: calc(var(--radius) * 2);
+  height: calc(var(--radius) * 2);
+  transform: translate(-50%, -50%);
+  box-shadow:
+    0 0 calc(var(--radius) * .32) var(--orbit-blue),
+    0 0 calc(var(--radius) * 1.18) color-mix(in srgb, var(--orbit-blue) 80%, transparent);
+}
+.agent-orbit-halo::before, .agent-orbit-halo::after {
+  content: "";
+  position: absolute;
+  border-radius: inherit;
+  pointer-events: none;
+}
+.agent-orbit-halo::before {
+  inset: -12%;
+  background: conic-gradient(from 22deg, var(--orbit-ice), var(--orbit-blue) 10%, transparent 15%, var(--orbit-blue) 45%, var(--orbit-ice) 57%, transparent 66%, var(--orbit-blue) 93%, transparent 93%);
+  mask-image: radial-gradient(closest-side, transparent calc(100% - 2px), black calc(100% - 1px));
+}
+.agent-orbit-halo::after {
+  inset: -16%;
+  border: 1px solid color-mix(in srgb, var(--orbit-blue) 45%, transparent);
+}
+.agent-orbit-core {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 4%;
+  font-size: clamp(18px, calc(var(--radius) * .22), 30px);
+  font-weight: 650;
+  line-height: 1;
+  text-shadow: 0 0 12px var(--orbit-blue);
+  background:
+    radial-gradient(circle at 50% 50%, var(--orbit-night) 5%, color-mix(in srgb, var(--orbit-night) 89%, transparent) 45%, transparent 74%),
+    conic-gradient(from -10deg, var(--orbit-blue), var(--orbit-violet) 21%, var(--orbit-pink) 27%, var(--orbit-sun) 35%, var(--orbit-violet) 47%, var(--orbit-blue) 62%, var(--orbit-ice) 84%, var(--orbit-blue));
+  box-shadow: inset 0 0 3px 2px var(--orbit-light);
+}
+.agent-orbit-core canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  mix-blend-mode: plus-lighter;
+}
+.agent-orbit-core svg {
+  filter: drop-shadow(0 0 5px var(--orbit-blue));
+}
+.agent-orbit-agent {
+  width: clamp(50px, 10.5cqmin, 78px);
+  aspect-ratio: 1;
+  transform: translate(var(--rx), 0) translate(-50%, -50%);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  background: radial-gradient(100% 100% at 35% 27%, color-mix(in srgb, var(--orbit-sun) 21%, var(--orbit-night)), var(--orbit-night) 68%);
+  border: 2px solid var(--orbit-light);
+  box-shadow:
+    0 0 4px 1px var(--orbit-sun), 0 0 18px 2px var(--orbit-sun),
+    0 0 46px 8px color-mix(in srgb, var(--orbit-sun) 44%, transparent),
+    inset 0 0 12px var(--orbit-sun);
+}
+.agent-orbit-agent svg {
+  filter: drop-shadow(0 0 6px var(--orbit-sun));
+}
+.agent-orbit-agent span {
+  position: absolute;
+  top: calc(100% + 12px);
+  width: max-content;
+  font-size: clamp(13px, 1.45cqw, 16px);
+  line-height: 1.18;
+  letter-spacing: -.015em;
+  font-weight: 600;
+  text-shadow: 0 1px 5px var(--orbit-night), 0 0 6px var(--orbit-night);
+}
+.agent-orbit-agent:hover, .agent-orbit-agent:focus-visible {
+  background: color-mix(in srgb, var(--orbit-sun) 31%, var(--orbit-night));
+}
+.agent-orbit-controls {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  display: flex;
+  align-items: center;
+  border-radius: 100px;
+  padding: 2px;
+  border: 1px solid color-mix(in srgb, var(--orbit-light) 16%, transparent);
+  background: color-mix(in srgb, var(--orbit-night) 72%, transparent);
+}
+.agent-orbit-controls button {
+  width: 44px;
+  height: 44px;
+  border-radius: 100%;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+.agent-orbit-controls button:hover, .agent-orbit-controls button:active {
+  background: color-mix(in srgb, var(--orbit-light) 16%, transparent);
+}
+.agent-orbit-view button:focus-visible {
+  outline: 2px solid var(--orbit-light);
+  outline-offset: 3px;
+}
+@container (width < 620px) {
+  .agent-orbit-agent span {
+    top: calc(100% + 10px);
+    width: 84px;
+    text-wrap: balance;
+  }
+}
+@container (width < 760px) or (height < 550px) {
+  .agent-orbit-controls {
+    top: 10px;
+    right: 10px;
+    bottom: auto;
+  }
+}

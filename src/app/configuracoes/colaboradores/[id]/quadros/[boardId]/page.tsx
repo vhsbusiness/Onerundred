@@ -14,7 +14,7 @@ type Props = { params: Promise<{ id: string; boardId: string }> };
 const loadBoard = cache(async (id: string, boardId: string) => {
   const manager = await requireUserPage();
   const board = await prisma.board.findFirst({
-    where: { id: boardId, user: readableOwner(manager.id, id) },
+    where: { id: boardId, type: { not: "agents" }, user: readableOwner(manager.id, id) },
     select: { name: true, symbol: true, type: true, mindNodes: true, members: { where: { userId: manager.id }, select: { id: true } },
       editRequests: { where: { collaborationId: id }, select: { id: true } },
       lists: { orderBy: { position: "asc" }, include: {

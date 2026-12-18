@@ -60,6 +60,13 @@
 }
 
 :root {
+  --orbit-night: #030b1d;
+  --orbit-blue: #3479ff;
+  --orbit-ice: #67edff;
+  --orbit-violet: #8b5cff;
+  --orbit-sun: #ffbd66;
+  --orbit-light: #f7fbff;
+  --orbit-pink: #ff74c4;
   --shadow-card: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 20px 40px -30px rgba(0, 0, 0, 0.8);
   --shadow-float: 0 18px 40px -24px rgba(0, 0, 0, 0.9);
   --grain-opacity: 0.045;

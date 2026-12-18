@@ -1,15 +1,16 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
-import { Bold, Eraser, ExternalLink, Link2, Lock, LockOpen, Trash2, Network, Copy, Scaling, ListTree } from "lucide-react";
+import { Bot, Bold, Eraser, ExternalLink, Link2, Lock, LockOpen, Trash2, Network, Copy, Scaling, ListTree } from "lucide-react";
 import type { MindNodeDTO } from "@/lib/types";
 import { textBlockSize } from "@/lib/mind-size";
 import { isMindRoot } from "@/lib/mind-root";
 import { MindColors, type ColorHandler } from "./MindColors";
 
-export function MindFormat({ node, change, remove, copy, busy, preview, commit, count = 1, mixed = [], imageOnly = false, drawingOnly = false, structure, organize }: {
+export function MindFormat({ node, change, remove, copy, busy, preview, commit, count = 1, mixed = [], imageOnly = false, drawingOnly = false, structure, organize, sendToAgent }: {
   node: MindNodeDTO;
   structure?: ReactNode;
+  sendToAgent?: () => void;
   organize?: () => void;
   change: (patch: Partial<MindNodeDTO>) => void;
   remove: () => void;
@@ -45,6 +46,7 @@ export function MindFormat({ node, change, remove, copy, busy, preview, commit, 
         <Network size={15} /><span className="mind-switch" />Auto
       </button>}
       {root && organize && <button className="mind-tool" aria-label="Organizar agora" title="Reorganizar esta árvore uma vez" disabled={busy} onClick={organize}><ListTree size={16} /></button>}
+      {sendToAgent && <button type="button" className="mind-tool gap-1 text-xs" title="Enviar ramo para Agentes" aria-label="Enviar ramo para Agentes" disabled={busy} onClick={sendToAgent}><Bot size={16} />Agentes</button>}
       <MindColors node={node} preview={preview} commit={commit} />
       <button className="mind-tool" title="Negrito" aria-label="Negrito" aria-pressed={mixed.includes("bold") ? "mixed" : node.bold} onClick={() => change({ bold: mixed.includes("bold") || !node.bold })}><Bold size={16} /></button>
       <input className="mind-font-size" aria-label="Tamanho do texto" title="Tamanho do texto (8 a 72 px)" type="number" min={8} max={72}

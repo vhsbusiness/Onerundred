@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { askConfirm, notify } from "@/components/ui/ConfirmProvider";
 import { Archive, Bell, Check, Copy, ImagePlus, ListChecks, Pause, Play, Plus, Repeat, RotateCcw, Trash2, X } from "lucide-react";
 import { ChecklistAdd } from "./ChecklistAdd";
@@ -317,6 +318,7 @@ export function CardModal({
 
   return (
     <Modal open onClose={close} title={titleNode} wide>
+      {card.agentParent && <Link className="btn mb-4 text-blue" href={`/quadros/${card.agentParent.boardId}?card=${card.agentParent.cardId}`}>Ver demanda do agente ↗</Link>}
       <div className="grid grid-cols-1 gap-6 [overflow-wrap:anywhere] md:grid-cols-[minmax(0,1fr)_240px]">
         <div className="min-w-0 space-y-5">
           <div>

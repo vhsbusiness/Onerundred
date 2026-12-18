@@ -10,7 +10,7 @@ export const GET = withAccess("boards", async (user, _req: Request, ctx: Ctx) =>
   const { id } = await ctx.params;
   const collaboration = new URL(_req.url).searchParams.get("colaboracao");
   const img = collaboration
-    ? await prisma.cardImage.findFirst({ where: { id, card: { archivedAt: null, list: { board: { user: readableOwner(user.id, collaboration) } } } }, select: { data: true } })
+    ? await prisma.cardImage.findFirst({ where: { id, card: { archivedAt: null, list: { board: { type: { not: "agents" }, user: readableOwner(user.id, collaboration) } } } }, select: { data: true } })
     : await getCardImage(user.id, id);
   if (!img) return new Response("Não encontrada", { status: 404 });
   const match = /^data:(image\/[a-z]+);base64,(.+)$/.exec(img.data);

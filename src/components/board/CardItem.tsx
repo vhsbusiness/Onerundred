@@ -1,5 +1,6 @@
 "use client";
 
+import { AgentStatusBadge } from "./AgentStatusBadge";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { AlignLeft, ListChecks, Pause, Play, Repeat } from "lucide-react";
@@ -20,9 +21,11 @@ export function CardBody({
   onTimer,
   collaborationId,
   dragging = false,
+  agents = false,
   organization = false,
 }: {
   collaborationId?: string;
+  agents?: boolean;
   organization?: boolean;
   card: CardDTO;
   listPriority?: number;
@@ -71,11 +74,13 @@ export function CardBody({
           draggable={false}
         />
       )}
+      {agents && <div className="mb-2"><AgentStatusBadge status={card.agent?.status} /></div>}
       {card.labels.length > 0 && <div className="mb-2 flex flex-wrap gap-1">{card.labels.map(label => <span key={label.name} className={`pill pill-${label.color} max-w-full break-words text-[10px]`}>{label.name}</span>)}</div>}
       <div className="flex items-start gap-2">
-        <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${p.dot}`} title={`Prioridade ${p.label}`} />
+        {!agents && <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${p.dot}`} title={`Prioridade ${p.label}`} />}
         <div className="min-w-0 flex-1">
           <div className={`text-sm leading-snug [overflow-wrap:anywhere] ${done ? "line-through" : ""}`}>{card.title}</div>
+          {agents && card.agent?.message && <p className="mt-1.5 line-clamp-2 text-xs text-ink-2 [overflow-wrap:anywhere]">{card.agent.message}</p>}
           <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-ink-3">
             {card.description ? <AlignLeft size={11} className="text-ink-3" /> : null}
             {card.checklist.length > 0 ? (
@@ -123,6 +128,7 @@ export function CardBody({
 }
 
 export function CardItem(props: {
+  agents?: boolean;
   organization?: boolean;
   card: CardDTO;
   listId: string;
@@ -136,6 +142,7 @@ export function CardItem(props: {
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: props.card.id,
+    disabled: props.agents && props.listKind === "done",
     data: { type: "card", listId: props.listId },
   });
 
@@ -151,6 +158,16 @@ export function CardItem(props: {
       style={style}
       {...attributes}
       {...listeners}
+      {...(props.agents && {
+        tabIndex: 0,
+        "aria-disabled": false,
+        onKeyDown: (e: React.KeyboardEvent) => {
+          if (e.key === "Enter" && !isDragging) {
+            e.preventDefault();
+            props.onOpen();
+          } else listeners?.onKeyDown?.(e);
+        },
+      })}
       onContextMenu={(e) => {
         if (!props.onContextMenu) return;
         e.preventDefault();

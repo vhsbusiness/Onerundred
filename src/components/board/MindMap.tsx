@@ -21,6 +21,7 @@ import { parseDrawing, normalizeDrawing, inkPath } from "@/lib/mind-drawing";
 import { fadeMindItems } from "./mind-motion";
 import { exportMindMap } from "@/lib/mind-export";
 import { MindConnect } from "./MindConnect";
+import { AgentBranch } from "./AgentBranch";
 import { MindFormat } from "./MindFormat";
 import { notify } from "@/components/ui/ConfirmProvider";
 
@@ -48,11 +49,12 @@ type Paint = { ids: Set<string>; value: string };
 function selectionBox(start: Point, end: Point) {
   return { left: Math.min(start.x, end.x), top: Math.min(start.y, end.y), width: Math.abs(end.x - start.x), height: Math.abs(end.y - start.y) };
 }
-export function MindMap({ viewerId, boardId, ownerView = [], isOwner = false, nodes, undoId = null, redoId = null, onChanged, onImport }: {
-  viewerId: string; boardId: string; ownerView?: string[]; isOwner?: boolean; nodes: MindNodeDTO[]; undoId?: number | null; redoId?: number | null; onChanged?: () => Promise<void>; onImport?: () => void;
+export function MindMap({ viewerId, boardId, canUseAgents = false, ownerView = [], isOwner = false, nodes, undoId = null, redoId = null, onChanged, onImport }: {
+  canUseAgents?: boolean; viewerId: string; boardId: string; ownerView?: string[]; isOwner?: boolean; nodes: MindNodeDTO[]; undoId?: number | null; redoId?: number | null; onChanged?: () => Promise<void>; onImport?: () => void;
 }) {
   const root = nodes.find(isMindRoot);
   const [selectedId, setSelectedId] = useState<string>();
+  const [agentNodeId, setAgentNodeId] = useState<string>();
   const [groupIds, setGroupIds] = useState<string[]>([]);
   const group = new Set(groupIds);
   function select(id?: string) {
@@ -136,7 +138,7 @@ export function MindMap({ viewerId, boardId, ownerView = [], isOwner = false, no
         return { zoom, x: px - (px - old.x) * zoom / old.zoom, y: py - (py - old.y) * zoom / old.zoom };
       });
     }
-    const escape = (e: globalThis.KeyboardEvent) => { if (!e.defaultPrevented && e.key === "Escape") setFull(false); };
+    const escape = (e: globalThis.KeyboardEvent) => { if (!e.defaultPrevented && e.key === "Escape" && !document.querySelector('[aria-modal="true"]')) setFull(false); };
     element.addEventListener("wheel", wheel, { passive:false });
     document.addEventListener("keydown", escape);
     return () => { element.removeEventListener("wheel", wheel); document.removeEventListener("keydown", escape); };
@@ -931,6 +933,10 @@ export function MindMap({ viewerId, boardId, ownerView = [], isOwner = false, no
       <MindFormat key={anchor.id} node={editor?.id === anchor.id && textSelection.to > textSelection.from ? { ...anchor, ...inlineStyle(textSelection) } : anchor}
         mixed={editor?.id === anchor.id && textSelection.mixedBold ? ["bold"] : []}
         organize={() => organize(anchor.id)}
+        sendToAgent={canUseAgents && !anchor.imageData && !anchor.drawing ? () => {
+          commitTitle();
+          setAgentNodeId(anchor.id);
+        } : undefined}
         structure={!anchor.imageData && !anchor.drawing ? <MindConnect key={anchor.id} node={anchor} nodes={nodes} busy={busy} connect={parentId => { commitTitle(); void save(async () => { await http.post(url + "/estrutura", { action: "connect", id: anchor.id, parentId }); }); }} /> : undefined} imageOnly={!!anchor.imageData} drawingOnly={!!anchor.drawing} copy={() => copySelection()} busy={busy} preview={previewColor} commit={commitColor}
         change={changeFormat} remove={remove} />
     </div>}
@@ -1005,5 +1011,6 @@ export function MindMap({ viewerId, boardId, ownerView = [], isOwner = false, no
       {selected?.link && <a className="pointer-events-auto inline-flex items-center gap-1 text-blue" href={selected.link} target="_blank" rel="noopener noreferrer"><ExternalLink size={12} /> Abrir link</a>}
     </div>
     {!onChanged && selected?.link && <a className="mind-tools absolute bottom-16 left-3 p-2 text-xs sm:hidden" href={selected.link} target="_blank" rel="noopener noreferrer">Abrir link</a>}
+    {canUseAgents && agentNodeId && <AgentBranch boardId={boardId} node={byId.get(agentNodeId)} saving={busy} onClose={() => setAgentNodeId(undefined)} />}
   </section>;
 }

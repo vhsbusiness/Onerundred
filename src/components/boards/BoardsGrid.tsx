@@ -10,7 +10,7 @@ import { useCallback, useEffect, useState } from "react";
 import { formatPercent, http } from "@/lib/client";
 import type { BoardSummary, BoardType } from "@/lib/types";
 
-const BOARD_LABEL = { tasks: "Lista de tarefas", organization: "Organização", mindmap: "Mapa mental" };
+const BOARD_LABEL = { agents: "Operador de ofertas", tasks: "Lista de tarefas", organization: "Organização", mindmap: "Mapa mental" };
 
 export function BoardsGrid() {
   const router = useRouter();

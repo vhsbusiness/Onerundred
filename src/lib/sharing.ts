@@ -28,7 +28,7 @@ export async function searchUsers(q: string, excludeUserId: string): Promise<Use
 }
 
 export async function inviteToBoard(ownerId: string, boardId: string, username: string): Promise<UserBrief> {
-  const board = await prisma.board.findFirst({ where: { id: boardId, userId: ownerId }, include: { user: { select: { name: true, username: true } } } });
+  const board = await prisma.board.findFirst({ where: { id: boardId, userId: ownerId, type: { not: "agents" } }, include: { user: { select: { name: true, username: true } } } });
   if (!board) throw new ApiError(403, "Só o dono do quadro pode convidar");
   const handle = username.trim().replace(/^@/, "").toLowerCase();
   const user = await prisma.user.findUnique({ where: { username: handle }, select: { ...brief, active: true } });

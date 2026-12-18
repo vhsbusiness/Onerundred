@@ -61,8 +61,12 @@ export function ListColumn({
   onUndo,
   avgTaskMinutes,
   organization = false,
+  agents = false,
+  onCreated,
 }: {
   organization?: boolean;
+  agents?: boolean;
+  onCreated?: (id: string) => void;
   list: ListDTO;
   lists: ListDTO[];
   index: number;
@@ -91,14 +95,15 @@ export function ListColumn({
     isDragging: sorting,
     attributes: sortAttributes,
     listeners: sortListeners,
-  } = useSortable({ id: `${LIST_SORT_PREFIX}${list.id}`, data: { type: "listSort" }, disabled: editing });
+  } = useSortable({ id: `${LIST_SORT_PREFIX}${list.id}`, data: { type: "listSort" }, disabled: editing || agents });
   const [menu, setMenu] = useState(false);
   const [moveOpen, setMoveOpen] = useState(false);
   const [pullOpen, setPullOpen] = useState(false);
   const [name, setName] = useState(list.name);
   const [adding, setAdding] = useState(false);
   const [title, setTitle] = useState("");
-  const [priority, setPriority] = useState(2);
+  const [priority, setPriority] = useState(agents ? list.priority : 2);
+  const [creating, setCreating] = useState(false);
   const [estimate, setEstimate] = useState("");
   const [pendingImages, setPendingImages] = useState<string[]>([]);
   // Tarefa contínua: reaparece nesta lista nos dias escolhidos.
@@ -241,8 +246,23 @@ export function ListColumn({
   async function addCard(e: React.FormEvent) {
     e.preventDefault();
     const t = title.trim();
-    if (!t) return;
-    if (recurring) {
+    if (!t || creating) return;
+    if (agents) {
+      setCreating(true);
+      let createdId: string | null = null;
+      try {
+        const created = await http.post<{ id: string }>("/api/cards", { listId: list.id, title: t, priority: list.priority });
+        createdId = created.id;
+        for (const image of pendingImages) await http.post(`/api/cards/${created.id}/imagens`, { image });
+      } catch (e) {
+        notify(createdId ? "Tarefa criada. Confira as imagens, pois houve falha no envio." : e instanceof Error ? e.message : "Não foi possível criar a tarefa.", "error");
+      } finally {
+        setCreating(false);
+      }
+      if (!createdId) return;
+      setAdding(false);
+      onCreated?.(createdId);
+    } else if (recurring) {
       if (weekdays.length === 0) {
         notify("Escolha pelo menos um dia da semana", "error");
         return;
@@ -300,11 +320,18 @@ export function ListColumn({
       data-no-pan
       ref={setSortableRef}
       style={{ transform: CSS.Translate.toString(sortTransform), transition: sortTransition }}
-      className={`${columnClass} ${
+      className={`${columnClass} ${agents ? "md:min-w-[270px] md:max-w-none md:flex-1" : ""} ${
         isOver ? "border-line-2 bg-list-hover" : ""
       } ${sorting ? "z-20 opacity-90 shadow-2xl ring-1 ring-line-3" : ""}`}
     >
-      <header
+      {agents ? (
+        <header className="flex items-center justify-between gap-2 px-3 pt-3 pb-2">
+          <h2 className="flex items-center gap-2 text-sm font-semibold">
+            <span className={`h-2 w-2 rounded-full ${list.kind === "done" ? "bg-green" : p.dot}`} aria-hidden="true" />{list.name}
+          </h2>
+          <span className="pill tabular-nums">{list.cards.length}</span>
+        </header>
+      ) : <header
         className={`flex items-center gap-2 px-3 pb-2 pt-3 ${sorting ? "cursor-grabbing" : "cursor-grab"}`}
         {...(editing ? {} : sortAttributes)}
         {...(editing ? {} : sortListeners)}
@@ -518,7 +545,7 @@ export function ListColumn({
             </div>
           )}
         </div>
-      </header>
+      </header>}
 
       <div ref={setNodeRef} className="min-h-[40px] flex-1 space-y-2 overflow-y-auto px-3 pb-2">
         <SortableContext items={list.cards.map((c) => c.id)} strategy={verticalListSortingStrategy}>
@@ -532,6 +559,7 @@ export function ListColumn({
               now={now}
               todayKey={todayKey}
               onOpen={() => onOpenCard(card)}
+              agents={agents}
               organization={organization}
               onTimer={organization ? undefined : () => onTimer(card)}
               onContextMenu={onCardContextMenu}
@@ -540,12 +568,12 @@ export function ListColumn({
         </SortableContext>
         {list.cards.length === 0 && (
           <div className="rounded-xl border border-dashed border-line px-3 py-4 text-center text-xs text-ink-3">
-            {organization ? "Sem cartões" : list.kind === "done" ? "Arraste tarefas concluídas para cá" : "Sem tarefas"}
+            {agents ? list.kind === "done" ? "Os rascunhos prontos para revisão aparecem aqui." : "Adicione uma tarefa para preparar uma oferta." : organization ? "Sem cartões" : list.kind === "done" ? "Arraste tarefas concluídas para cá" : "Sem tarefas"}
           </div>
         )}
       </div>
 
-      <footer className="px-3 pb-3 pt-1">
+      {!(agents && list.kind === "done") && <footer className="px-3 pb-3 pt-1">
         {adding ? (
           <form onSubmit={addCard} onPaste={onPasteNewCard} className="space-y-2 rounded-xl border border-line-2 bg-card p-2">
             <input
@@ -554,9 +582,11 @@ export function ListColumn({
               onChange={(e) => setTitle(e.target.value)}
               onKeyDown={(e) => {
                 // Esc só fecha o formulário vazio; com texto digitado, nada se perde.
-                if (e.key === "Escape" && !title.trim() && pendingImages.length === 0) setAdding(false);
+                if (e.key === "Escape" && !creating && !title.trim() && pendingImages.length === 0) setAdding(false);
               }}
-              placeholder={organization ? "Título do cartão" : "Título da tarefa (cole uma imagem com Ctrl+V)"}
+              disabled={creating}
+              aria-label={agents ? "Título da tarefa" : undefined}
+              placeholder={agents ? "Ex. Jaqueta para a Alemanha" : organization ? "Título do cartão" : "Título da tarefa (cole uma imagem com Ctrl+V)"}
               className="input"
             />
             {pendingImages.length > 0 && (
@@ -577,7 +607,7 @@ export function ListColumn({
                 ))}
               </div>
             )}
-            <div className="flex items-center gap-1.5">
+            {!agents && <div className="flex items-center gap-1.5">
               {[1, 2, 3].map((n) => {
                 const pu = priorityUi(n);
                 return (
@@ -599,7 +629,7 @@ export function ListColumn({
                 className="input ml-auto h-7 w-16 px-2 py-0 text-xs"
                 title="Estimativa em minutos"
               />}
-            </div>
+            </div>}
             {/* Tarefa contínua: opção discreta; os dias só aparecem depois de ligar. */}
             {!organization && (recurring ? (
               <div className="flex flex-wrap items-center gap-2">
@@ -619,10 +649,10 @@ export function ListColumn({
               </button>
             ))}
             <div className="flex gap-2">
-              <button type="submit" className="btn btn-primary h-8 flex-1">
-                Adicionar
+              <button type="submit" disabled={creating} className="btn btn-primary h-8 flex-1">
+                {creating ? "Criando…" : agents ? "Criar e configurar" : "Adicionar"}
               </button>
-              <button type="button" onClick={() => setAdding(false)} className="btn btn-ghost h-8">
+              <button type="button" disabled={creating} onClick={() => setAdding(false)} className="btn btn-ghost h-8">
                 Cancelar
               </button>
             </div>
@@ -633,10 +663,10 @@ export function ListColumn({
             onClick={() => setAdding(true)}
             className="btn btn-ghost h-9 w-full justify-start px-2 text-ink-3 hover:bg-fill"
           >
-            <Plus size={15} /> {organization ? "Adicionar cartão" : "Adicionar tarefa"}
+            <Plus size={15} /> {organization && !agents ? "Adicionar cartão" : "Adicionar tarefa"}
           </button>
         )}
-      </footer>
+      </footer>}
     </section>
   );
 }
