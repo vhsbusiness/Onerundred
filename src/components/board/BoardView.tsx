@@ -40,8 +40,8 @@ import { Avatar } from "@/components/profile/ProfilePage";
 import { askConfirm, notify } from "@/components/ui/ConfirmProvider";
 import { LIST_SORT_PREFIX, ListColumn } from "./ListColumn";
 
-export function BoardView({ viewerId, boardId, initialBoard, initialCardId = null, embedded = false }: {
-  viewerId: string; boardId: string; initialBoard?: BoardDTO; initialCardId?: string | null; embedded?: boolean;
+export function BoardView({ viewerId, boardId, initialBoard, initialCardId = null, initialColors = false, embedded = false }: {
+  viewerId: string; boardId: string; initialBoard?: BoardDTO; initialCardId?: string | null; initialColors?: boolean; embedded?: boolean;
 }) {
   const router = useRouter();
   const [board, setBoard] = useState<BoardDTO | null>(initialBoard ?? null);
@@ -50,6 +50,7 @@ export function BoardView({ viewerId, boardId, initialBoard, initialCardId = nul
   const [activeId, setActiveId] = useState<UniqueIdentifier | null>(null);
   // O servidor e o navegador abrem a mesma tarefa já na primeira renderização.
   const [openCardId, setOpenCardId] = useState<string | null>(initialCardId);
+  const [focusColors, setFocusColors] = useState(initialColors);
   const [addingList, setAddingList] = useState(false);
   const [importing, setImporting] = useState(false);
   const [sharing, setSharing] = useState(false);
@@ -377,6 +378,7 @@ export function BoardView({ viewerId, boardId, initialBoard, initialCardId = nul
   }
 
   function closeCard() {
+    setFocusColors(false);
     setOpenCardId(null);
     if (!embedded && window.location.search.includes("card=")) {
       window.history.replaceState(null, "", window.location.pathname);
@@ -625,7 +627,8 @@ export function BoardView({ viewerId, boardId, initialBoard, initialCardId = nul
       />
 
       {openCard && (isAgents ? (
-        <AgentCardModal key={openCard.id} embedded={embedded} card={openCard} lists={board.lists} onClose={closeCard}
+        <AgentCardModal key={openCard.id} embedded={embedded} initialColors={focusColors && openCard.id === initialCardId}
+          card={openCard} lists={board.lists} onClose={closeCard}
           onChanged={load} onArchive={() => archiveCard(openCard.id)} onCopy={() => copyCard(openCard.id)} />
       ) : (
         <CardModal

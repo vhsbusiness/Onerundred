@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { Activity, ChevronRight, LayoutList, SquareKanban, X } from "lucide-react";
+import { Activity, ChevronRight, LayoutList, Palette, SquareKanban, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Modal } from "@/components/ui/Modal";
 import { AGENT_LABEL, type AgentOverview } from "@/lib/agent-types";
@@ -13,13 +13,15 @@ const BoardView = dynamic(() => import("@/components/board/BoardView").then((mod
   loading: () => <p role="status" className="text-sm text-ink-2">Abrindo quadro…</p>,
 });
 
+type Panel = "tasks" | "events" | "colors";
+
 export default function AgentCenter({ initial, viewerId }: { initial: AgentOverview; viewerId: string }) {
   const [data, setData] = useState(initial);
   const [offline, setOffline] = useState(false);
   const [pulse, setPulse] = useState(0);
   const [checking, setChecking] = useState(false);
-  const [board, setBoard] = useState<{ cardId?: string } | null>(null);
-  const [tab, setTab] = useState<"tasks" | "events">("tasks");
+  const [board, setBoard] = useState<{ cardId?: string; initialColors: boolean } | null>(null);
+  const [tab, setTab] = useState<Panel>("tasks");
   const dialog = useRef<HTMLDialogElement>(null);
   const last = useRef(initial.events[0]?.id);
   const sequence = useRef(0);
@@ -56,19 +58,21 @@ export default function AgentCenter({ initial, viewerId }: { initial: AgentOverv
       document.removeEventListener("visibilitychange", poll);
     };
   }, [refresh]);
-  const show = (view: "tasks" | "events") => {
+  const show = (view: Panel) => {
     setTab(view);
     dialog.current?.showModal();
   };
-  function openBoard(cardId?: string) {
+  function openBoard(cardId?: string, initialColors = false) {
     dialog.current?.close();
-    setBoard({ cardId });
+    setBoard({ cardId, initialColors });
   }
-  const summary = (["running", "waiting", "queued", "uncertain", "error"] as const).find((k) =>
+  const summary = (["attention", "review", "generating", "running", "waiting", "queued", "uncertain", "error"] as const).find((k) =>
     data.tasks.some((c) => c.status === k),
   );
   const state = offline ? "Sem conexão" : summary ? AGENT_LABEL[summary] : "Em espera";
   const pending = data.tasks.filter((t) => t.status !== "done");
+  const colors = tab === "colors";
+  const tasks = colors ? data.tasks.filter((t) => t.status === "draft" || t.status === "error") : data.tasks;
   const latest = data.events[0];
   return (
     <section className="agent-center-center">
@@ -80,7 +84,7 @@ export default function AgentCenter({ initial, viewerId }: { initial: AgentOverv
         </button>
       </header>
       <div className="agent-center-scene">
-        <AgentOrbit pulse={pulse} status={state} onSelect={() => show("tasks")} />
+        <AgentOrbit pulse={pulse} status={state} onSelect={() => show("tasks")} onSelectColors={() => show("colors")} />
         <button
           type="button"
           className="agent-center-query"
@@ -120,42 +124,56 @@ export default function AgentCenter({ initial, viewerId }: { initial: AgentOverv
       >
         <div className="flex max-h-[80dvh] flex-col gap-4 p-5">
           <div className="flex items-center justify-between gap-2">
-            <h2 id="operator-title" className="text-xl font-semibold">
-              Operador de ofertas
+            <h2 id="operator-title" className="flex items-center gap-2 text-xl font-semibold">
+              {colors && <Palette size={20} color="var(--orbit-pink)" className="shrink-0" aria-hidden="true" />}
+              {colors ? "Subagente de cores" : "Operador de ofertas"}
             </h2>
             <button className="btn btn-ghost" aria-label="Fechar" onClick={() => dialog.current?.close()}>
               <X size={18} />
             </button>
           </div>
-          <p className="text-sm text-ink-2">
-            {data.configured
-              ? "Easefy configurado. O operador prepara rascunhos para revisão."
-              : "A conexão com o Easefy ainda não foi configurada. Você já pode organizar demandas e criar etapas pessoais."}
-          </p>
-          <div className="flex gap-1">
-            {(["tasks", "events"] as const).map((key) => (
-              <button
-                key={key}
-                className={"btn " + (tab === key ? "btn-primary" : "btn-ghost")}
-                aria-pressed={tab === key}
-                onClick={() => setTab(key)}
-              >
-                {key === "tasks" ? "Tarefas" : "Atividade"}
-              </button>
-            ))}
-          </div>
-          <div className="min-h-0 overflow-y-auto">
-            {tab === "tasks" ? (
-              data.tasks.length ? (
-                data.tasks.map((t) => (
-                  <button key={t.id} className="agent-center-row" onClick={() => openBoard(t.id)}>
+          {colors ? (
+            <>
+              <p className="text-sm leading-relaxed text-ink-2">
+                O subagente organiza as roupas por cor na imagem principal e escolhe as cores do avatar e dos detalhes da copy.
+              </p>
+              {tasks.length > 0 && <h3 className="text-sm font-semibold">Escolha uma tarefa do Operador de ofertas</h3>}
+            </>
+          ) : (
+            <>
+              <p className="text-sm text-ink-2">
+                {data.configured
+                  ? "O operador prepara a oferta no Easefy. Confirme a geração na tarefa. Ela será concluída quando as imagens estiverem prontas."
+                  : "A conexão com o Easefy ainda não foi configurada. Você já pode organizar demandas e criar etapas pessoais."}
+              </p>
+              <div className="flex gap-1">
+                {(["tasks", "events"] as const).map((key) => (
+                  <button
+                    key={key}
+                    className={"btn " + (tab === key ? "btn-primary" : "btn-ghost")}
+                    aria-pressed={tab === key}
+                    onClick={() => setTab(key)}
+                  >
+                    {key === "tasks" ? "Tarefas" : "Atividade"}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+          <div key={tab} className="min-h-0 overflow-y-auto">
+            {tab !== "events" ? (
+              tasks.length ? (
+                tasks.map((t) => (
+                  <button key={t.id} className="agent-center-row" onClick={() => openBoard(t.id, colors)}>
                     <span>{t.title}</span>
                     <small>
                       {AGENT_LABEL[t.status]}
-                      {t.message ? " · " + t.message : ""}
+                      {!colors && t.message ? " · " + t.message : ""}
                     </small>
                   </button>
                 ))
+              ) : colors ? (
+                <p className="text-sm">Nenhuma tarefa disponível para edição. Crie uma tarefa no quadro, anexe uma foto por cor e marque a foto do brinde.</p>
               ) : (
                 <p className="text-sm">Abra o quadro e adicione uma tarefa à lista principal ou secundária.</p>
               )
@@ -189,7 +207,7 @@ export default function AgentCenter({ initial, viewerId }: { initial: AgentOverv
             void refresh();
           }}
         >
-          <BoardView embedded viewerId={viewerId} boardId={data.boardId} initialCardId={board.cardId} />
+          <BoardView embedded viewerId={viewerId} boardId={data.boardId} initialCardId={board.cardId} initialColors={board.initialColors} />
         </Modal>
       )}
     </section>

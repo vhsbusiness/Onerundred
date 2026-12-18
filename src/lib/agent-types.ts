@@ -1,6 +1,6 @@
 import type { BoardListsDTO } from "./types";
 
-export type AgentStatus = "draft" | "queued" | "waiting" | "running" | "done" | "error" | "uncertain";
+export type AgentStatus = "draft" | "queued" | "waiting" | "running" | "review" | "generating" | "attention" | "done" | "error" | "uncertain";
 export type OfferCandidate = { id: string; title: string; country: string; version: string; createdAt: string };
 export type ReusedOffer = { source: "local" | "easefy"; id: string; title: string };
 export type ColorPlan = { order: string[]; avatar: string; detail: string };
@@ -13,6 +13,21 @@ export function validColorPlan(value: unknown, ids: string[], giftId: string): v
     order.every((id) => id !== giftId && ids.includes(id)) && order.includes(avatar) && order.includes(detail);
 }
 export type AgentInfo = { status: AgentStatus; message: string; url: string | null };
+
+// A tarefa já guarda o link de revisão validado pelo servidor. A página da
+// oferta conserva o mesmo slug quando o rascunho passa para a geração.
+export function offerPageUrl(agent?: Pick<AgentInfo, "status" | "url"> | null) {
+  if (!agent?.url || !["review", "generating", "attention", "done"].includes(agent.status)) return null;
+  try {
+    const url = new URL(agent.url);
+    if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) return null;
+    const match = /^(\/ofertas\/[a-z0-9-]{1,600})\/confirmar\/?$/.exec(url.pathname);
+    return match ? url.origin + match[1] : null;
+  } catch {
+    return null;
+  }
+}
+
 export type AgentDetail = AgentInfo & {
   configured: boolean;
   destinations: BoardListsDTO[];
@@ -27,7 +42,7 @@ export type AgentDetail = AgentInfo & {
     done: boolean;
   }[];
   offer: {
-    title: string; country: string; version: string; gender: string; giftId: string;
+    title: string; country: string; version: string; gender: string; giftId: string; material: string;
     reusedFrom?: ReusedOffer; colors?: ColorPlan;
   };
 };
@@ -43,6 +58,9 @@ export const AGENT_LABEL: Record<AgentStatus, string> = {
   queued: "Na fila",
   waiting: "Sua vez",
   running: "Preparando",
+  review: "Aguardando confirmação",
+  generating: "Gerando imagens",
+  attention: "Verificar imagens",
   done: "Concluída",
   error: "Revisar",
   uncertain: "Conferir no Easefy",

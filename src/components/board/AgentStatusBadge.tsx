@@ -1,4 +1,4 @@
-import { Bot, Check, CircleAlert, Clock, UserRound } from "lucide-react";
+import { Bot, Check, CircleAlert, ClipboardCheck, Clock, Images, UserRound } from "lucide-react";
 import { AGENT_LABEL, type AgentStatus } from "@/lib/agent-types";
 
 const badges = {
@@ -6,6 +6,9 @@ const badges = {
   queued: { tone: "pill-blue", icon: Clock },
   waiting: { tone: "pill-orange", icon: UserRound },
   running: { tone: "pill-blue", icon: Bot },
+  review: { tone: "pill-orange", icon: ClipboardCheck },
+  generating: { tone: "pill-blue", icon: Images },
+  attention: { tone: "pill-orange", icon: CircleAlert },
   done: { tone: "pill-green", icon: Check },
   error: { tone: "pill-red", icon: CircleAlert },
   uncertain: { tone: "pill-orange", icon: CircleAlert },

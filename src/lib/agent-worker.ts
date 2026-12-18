@@ -1,5 +1,6 @@
 import { agentOwner } from "./agent-board";
-import { changeJob, finishOffer, personalBoard, reviewOffer } from "./agent-jobs";
+import { attachDraft, changeJob, personalBoard, reviewOffer } from "./agent-jobs";
+import { refreshOffers } from "./agent-generation";
 import { easefyConfigured, OfferInputError, OfferUncertainError, prepareOffer } from "./agent-offer";
 import { validColorPlan, type AgentDetail } from "./agent-types";
 import { prisma } from "./db";
@@ -84,6 +85,7 @@ async function advance(userId: string, cardId: string) {
       title: offer.title,
       country: offer.country,
       gender: offer.gender,
+      material: offer.material,
       version: offer.version,
       images: [...products, ...photos.filter((p) => p.id === offer.giftId)].map((p) => p.data),
       colors: offer.colors && {
@@ -99,7 +101,7 @@ async function processTask(userId: string, cardId: string) {
   // No open DB transaction during a potentially paid, non-idempotent request.
   try {
     const result = await prepareOffer(request);
-    await prisma.$transaction((tx) => finishOffer(tx, userId, cardId, result.url));
+    await prisma.$transaction((tx) => attachDraft(tx, cardId, result.url));
   } catch (error) {
     const known = error instanceof OfferInputError;
     await prisma.$transaction((tx) =>
@@ -176,6 +178,7 @@ export function startAgentWorker() {
   if (g.__agentTimer) return;
   g.__agentTimer = setInterval(() => {
     void processAgentQueue().catch(() => console.error("Não foi possível consultar a fila de Agentes."));
+    void refreshOffers().catch(() => console.error("Não foi possível atualizar o estado das ofertas."));
   }, 10_000);
   g.__agentTimer.unref();
 }

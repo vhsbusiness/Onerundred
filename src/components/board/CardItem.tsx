@@ -3,7 +3,8 @@
 import { AgentStatusBadge } from "./AgentStatusBadge";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { AlignLeft, ListChecks, Pause, Play, Repeat } from "lucide-react";
+import { AlignLeft, ArrowUpRight, ListChecks, Pause, Play, Repeat } from "lucide-react";
+import { offerPageUrl } from "@/lib/agent-types";
 import { taskTimerLabel, taskTimerTone } from "@/lib/task-timer-tone";
 import { elapsedSince, priorityUi } from "@/lib/client";
 import { isOverdue } from "@/lib/metrics";
@@ -46,18 +47,20 @@ export function CardBody({
   // Saiu da lista Hoje sem ser feita (ex.: jogada para Amanhã): marcada como realocada.
   const postponed = !organization && !done && !overdue && card.postponedDays.length > 0;
 
-  return (
+  const finishedAgent = agents && listKind === "done";
+  const offerUrl = finishedAgent ? offerPageUrl(card.agent) : null;
+  const focusable = collaborationId || finishedAgent;
+  const cardClass = `task-card group relative rounded-xl border px-3 py-2.5 transition ${
+    running ? "" : "border-line bg-card hover:border-line-3 hover:bg-card-hover"
+  } ${done ? "opacity-60" : ""} ${dragging ? "rotate-[1.5deg] shadow-2xl" : ""}`;
+  const task = (
     <div
       data-task-timer={running && !organization ? tone : undefined}
-      className={`task-card group relative rounded-xl border px-3 py-2.5 transition ${
-        running
-          ? ""
-          : "border-line bg-card hover:border-line-3 hover:bg-card-hover"
-      } ${done ? "opacity-60" : ""} ${dragging ? "rotate-[1.5deg] shadow-2xl" : ""}`}
+      className={offerUrl ? "cursor-pointer rounded-lg" : cardClass}
       onClick={onOpen}
       role="button"
-      tabIndex={collaborationId ? 0 : undefined}
-      onKeyDown={collaborationId ? (event) => {
+      tabIndex={focusable ? 0 : undefined}
+      onKeyDown={focusable ? (event) => {
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
           onOpen?.();
@@ -125,6 +128,23 @@ export function CardBody({
       </div>
     </div>
   );
+
+  if (!offerUrl) return task;
+  return (
+    <div className={cardClass}>
+      {task}
+      <a
+        className="btn mt-3 min-h-11 w-full gap-1.5"
+        href={offerUrl}
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label={`Abrir oferta no Easefy em nova aba · ${card.title}`}
+      >
+        Abrir oferta no Easefy
+        <ArrowUpRight size={15} aria-hidden="true" className="shrink-0" />
+      </a>
+    </div>
+  );
 }
 
 export function CardItem(props: {
@@ -140,9 +160,10 @@ export function CardItem(props: {
   onTimer?: () => void;
   onContextMenu?: (e: React.MouseEvent, card: CardDTO) => void;
 }) {
+  const finishedAgent = props.agents && props.listKind === "done";
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: props.card.id,
-    disabled: props.agents && props.listKind === "done",
+    disabled: finishedAgent,
     data: { type: "card", listId: props.listId },
   });
 
@@ -151,6 +172,11 @@ export function CardItem(props: {
     transition,
     opacity: isDragging ? 0.3 : 1,
   };
+
+  // Sem o papel de botão do arraste, a tarefa e o link têm focos independentes.
+  if (finishedAgent) {
+    return <div ref={setNodeRef} style={style}><CardBody {...props} /></div>;
+  }
 
   return (
     <div

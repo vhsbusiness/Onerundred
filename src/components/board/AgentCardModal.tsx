@@ -1,13 +1,13 @@
 "use client";
 
-import { Archive, ArrowUpRight, Bot, Check, Copy, Gift, ImagePlus, Plus, Send, Trash2, X } from "lucide-react";
+import { Archive, ArrowUpRight, Bot, Check, Copy, Gift, ImagePlus, Images, Plus, RefreshCw, Send, Trash2, X } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { askConfirm, notify } from "@/components/ui/ConfirmProvider";
 import { Modal } from "@/components/ui/Modal";
 import { http } from "@/lib/client";
 import { imageUrl, imagesFromClipboard, toImageDataUrl } from "@/lib/images";
-import { validColorPlan, type AgentDetail, type ColorPlan } from "@/lib/agent-types";
+import { AGENT_LABEL, offerPageUrl, validColorPlan, type AgentDetail, type ColorPlan } from "@/lib/agent-types";
 import type { CardDTO, ListDTO } from "@/lib/types";
 import { AgentStatusBadge } from "./AgentStatusBadge";
 import { countries, versions, OfferPicker } from "./OfferPicker";
@@ -16,6 +16,7 @@ import { AgentColorPlan } from "./AgentColorPlan";
 type Props = {
   card: CardDTO;
   embedded?: boolean;
+  initialColors?: boolean;
   lists: ListDTO[];
   onClose: () => void;
   onChanged: () => Promise<void>;
@@ -81,7 +82,7 @@ function ResolveOffer({ busy, resolve, reset }: { busy: boolean; resolve: (url: 
   );
 }
 
-export function AgentCardModal({ card, lists, onClose, onChanged, onCopy, onArchive, embedded }: Props) {
+export function AgentCardModal({ card, lists, onClose, onChanged, onCopy, onArchive, embedded, initialColors }: Props) {
   const [detail, setDetail] = useState<AgentDetail>();
   const [edits, setEdits] = useState<Partial<AgentDetail["offer"]>>({});
   const [suggestion, setSuggestion] = useState<ColorPlan>();
@@ -95,13 +96,28 @@ export function AgentCardModal({ card, lists, onClose, onChanged, onCopy, onArch
   const [readError, setReadError] = useState("");
   const [retry, setRetry] = useState(0);
   const input = useRef<HTMLInputElement>(null);
+  const photos = useRef<HTMLElement>(null);
+  const palette = useRef<HTMLDivElement>(null);
+  const shouldFocus = useRef(initialColors);
   const endpoint = `/api/agentes?cardId=${encodeURIComponent(card.id)}`;
   const status = detail?.status ?? card.agent?.status ?? "draft";
   const editable = status === "draft" || status === "error";
-  const pending = status === "queued" || status === "waiting" || status === "running";
+  const reviewing = status === "review";
+  const inEasefy = reviewing || status === "generating" || status === "attention";
+  const pending = status === "queued" || status === "waiting" || status === "running" || inEasefy;
+  const materialChanged = reviewing && edits.material !== undefined && edits.material.trim() !== (detail?.offer.material ?? "").trim();
   const notesChanged = title.trim() !== card.title || description.trim() !== card.description.trim();
   const dirty = notesChanged || Object.keys(edits).length > 0;
   const cardPath = "/api/cards/" + card.id;
+
+  useEffect(() => {
+    if (!detail || !shouldFocus.current) return;
+    const section = palette.current ?? photos.current;
+    if (!section) return;
+    shouldFocus.current = false;
+    section.focus({ preventScroll: true });
+    section.scrollIntoView({ block: "start", behavior: "instant" });
+  }, [detail]);
 
   useEffect(() => {
     if (busy) return;
@@ -114,7 +130,10 @@ export function AgentCardModal({ card, lists, onClose, onChanged, onCopy, onArch
         if (!data.offer) throw new Error("O operador ainda não respondeu. Aguarde e tente novamente.");
         setReadError("");
         setDetail(data);
-        if (data.status !== status) void onChanged();
+        if (data.status !== status) {
+          if (reviewing) setEdits({});
+          void onChanged();
+        }
       } catch (e) {
         if (live) setReadError(e instanceof Error ? e.message : "Erro ao consultar a tarefa.");
       }
@@ -125,7 +144,7 @@ export function AgentCardModal({ card, lists, onClose, onChanged, onCopy, onArch
       live = false;
       clearTimeout(timer);
     };
-  }, [endpoint, status, pending, retry, busy, onChanged, card.agent?.status]);
+  }, [endpoint, status, pending, reviewing, retry, busy, onChanged, card.agent?.status]);
 
   async function perform(action: () => Promise<void>) {
     if (busy) return;
@@ -156,7 +175,7 @@ export function AgentCardModal({ card, lists, onClose, onChanged, onCopy, onArch
       ...(action === "run" && { imageIds: card.imageIds }),
     });
     setDetail(updated);
-    if (action === "check" || action === "run") setEdits({});
+    if (["check", "run", "material", "generate"].includes(action) || (reviewing && updated.status !== status)) setEdits({});
     await onChanged();
   }
 
@@ -173,16 +192,20 @@ export function AgentCardModal({ card, lists, onClose, onChanged, onCopy, onArch
   }
 
   const offer = detail ? { ...detail.offer, ...edits } : null;
+  const material = offer?.material?.trim() ?? "";
   if (offer && !card.imageIds.includes(offer.giftId)) offer.giftId = "";
   if (offer && !validColorPlan(offer.colors, card.imageIds, offer.giftId)) {
     offer.colors = validColorPlan(suggestion, card.imageIds, offer.giftId) ? suggestion : undefined;
   }
   function close() {
     if (busy) return;
-    if (!editable || !dirty || !offer) return onClose();
+    if (!offer || !(materialChanged || (editable && dirty))) return onClose();
     void perform(async () => {
       try {
-        if (Object.keys(edits).length) await submit("check", offer);
+        if (materialChanged) {
+          if (!material) throw new Error("Informe o material do produto.");
+          await submit("material", { material });
+        } else if (Object.keys(edits).length) await submit("check", offer);
         else await saveNotes();
         onClose();
       } catch (e) {
@@ -225,7 +248,8 @@ export function AgentCardModal({ card, lists, onClose, onChanged, onCopy, onArch
     );
 
   const unfinished = detail.steps.some((s) => !s.done);
-  const complete = Boolean(offer.title.trim() && offer.country && offer.giftId && card.imageIds.length >= 2);
+  const offerUrl = offerPageUrl(detail);
+  const complete = Boolean(offer.title.trim() && material && offer.country && offer.giftId && card.imageIds.length >= 2);
   const ready = complete && detail.configured && !!offer.colors;
   const set = (fields: Partial<AgentDetail["offer"]>) => setEdits((old) => ({ ...old, ...fields }));
   const guard = busy || !editable;
@@ -324,7 +348,40 @@ export function AgentCardModal({ card, lists, onClose, onChanged, onCopy, onArch
             </label>
           </fieldset>
 
-          <section className="space-y-2 border-t border-line pt-3">
+          <section aria-label="Material do produto" className="space-y-2 border-t border-line pt-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label htmlFor="offer-material" className="font-semibold">Material do produto</label>
+              {reviewing && (
+                <button type="button" className="btn min-h-10" disabled={busy || !material || !materialChanged}
+                  onClick={() => void perform(async () => {
+                    await submit("material", { material });
+                    notify("Material salvo na tarefa.");
+                  })}>
+                  Salvar material
+                </button>
+              )}
+            </div>
+            <input
+              id="offer-material"
+              className="input"
+              required
+              maxLength={1000}
+              disabled={busy || (!editable && !reviewing)}
+              value={offer.material ?? ""}
+              placeholder={editable || reviewing ? "Ex. 100% cotton" : "Não informado"}
+              aria-describedby={editable || reviewing ? "offer-material-help" : undefined}
+              onChange={(e) => set({ material: e.target.value })}
+            />
+            {(editable || reviewing) && (
+              <p id="offer-material-help" className="text-xs leading-relaxed text-ink-2">
+                {offer.reusedFrom ? "Confira o material da oferta reutilizada e ajuste se necessário. " : ""}
+                Informe a composição em inglês.
+              </p>
+            )}
+          </section>
+
+          <section ref={photos} aria-label="Produto e brinde" tabIndex={initialColors ? 0 : undefined}
+            className="scroll-mt-6 space-y-2 border-t border-line pt-3 focus-visible:outline-blue">
             <div className="flex items-center justify-between gap-1">
               <h3 className="font-semibold">Produto e brinde</h3>
               {editable && (
@@ -393,19 +450,21 @@ export function AgentCardModal({ card, lists, onClose, onChanged, onCopy, onArch
           </section>
 
           {offer.giftId && card.imageIds.length > 1 && (editable || offer.colors) && (
-            <AgentColorPlan
-              key={offer.giftId + ":" + card.imageIds.join(",")}
-              cardId={card.id}
-              imageIds={card.imageIds}
-              giftId={offer.giftId}
-              plan={offer.colors}
-              editable={editable}
-              disabled={busy}
-              onChange={(colors, manual) => manual ? set({ colors }) : setSuggestion(colors)}
-            />
+            <div ref={palette} tabIndex={initialColors ? 0 : undefined} className="scroll-mt-6 focus-visible:outline-blue">
+              <AgentColorPlan
+                key={offer.giftId + ":" + card.imageIds.join(",")}
+                cardId={card.id}
+                imageIds={card.imageIds}
+                giftId={offer.giftId}
+                plan={offer.colors}
+                editable={editable}
+                disabled={busy}
+                onChange={(colors, manual) => manual ? set({ colors }) : setSuggestion(colors)}
+              />
+            </div>
           )}
 
-          <section className="space-y-2 border-t border-line pt-3">
+          <section hidden={!editable && !detail.steps.length} className="space-y-2 border-t border-line pt-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="font-semibold">Suas etapas</h3>
               {editable && !addingStep && (
@@ -414,9 +473,11 @@ export function AgentCardModal({ card, lists, onClose, onChanged, onCopy, onArch
                 </button>
               )}
             </div>
-            <p className="text-xs leading-relaxed text-ink-2">
-              Depois do envio, o agente cria uma tarefa por vez no seu quadro. Conclua cada uma para ele continuar.
-            </p>
+            {editable && (
+              <p className="text-xs leading-relaxed text-ink-2">
+                Depois do envio, o agente cria uma tarefa por vez no seu quadro. Conclua cada uma para ele continuar.
+              </p>
+            )}
             <ol className="space-y-2">
               {detail.steps.map((s, i) => (
                 <li key={s.id} className="flex items-center gap-3 rounded-xl border border-line bg-well p-3">
@@ -522,16 +583,18 @@ export function AgentCardModal({ card, lists, onClose, onChanged, onCopy, onArch
         <aside className="min-w-0 space-y-4 md:self-start md:sticky md:top-4">
           <section aria-label="Execução da tarefa" className="space-y-3 rounded-2xl border border-line bg-well p-3">
             <p role="status" className="text-sm text-ink-2">
-              {busy ? "Atualizando tarefa…" : detail.message || "Revise os dados antes de enviar."}
+              {busy ? "Atualizando tarefa…" : detail.message || (editable ? "Revise os dados antes de enviar." : AGENT_LABEL[status])}
             </p>
-            {editable && !detail.configured && (
+            {(editable || inEasefy) && !detail.configured && (
               <p className="text-xs leading-relaxed text-orange">
-                Easefy sem configuração. Você pode iniciar suas etapas. O preparo final depende da conexão.
+                {editable
+                  ? "Easefy sem configuração. Você pode iniciar suas etapas. O preparo final depende da conexão."
+                  : "Confira a conexão com o Easefy para continuar."}
               </p>
             )}
             {editable && !complete && (
               <p className="text-xs leading-relaxed text-ink-2">
-                Para preparar a oferta, informe produto e país, anexe ao menos duas fotos e marque o brinde.
+                Informe produto, país e material, anexe ao menos duas fotos e marque o brinde.
               </p>
             )}
             {editable && (
@@ -563,7 +626,7 @@ export function AgentCardModal({ card, lists, onClose, onChanged, onCopy, onArch
                             ? (unfinished
                                 ? "Após suas etapas, o agente enviará os dados e as fotos ao Easefy. "
                                 : "O agente enviará os dados e as fotos ao Easefy. ") +
-                              "O preparo do rascunho pode consumir créditos. A geração de imagens e a publicação ficam para sua revisão."
+                              "O preparo do rascunho pode consumir créditos. Depois, confirme a geração das imagens nesta tarefa."
                             : "O agente vai iniciar suas etapas. Ao final, revise as pendências e envie novamente para autorizar o preparo pago no Easefy."),
                         confirmLabel: "Enviar ao agente",
                       })
@@ -587,10 +650,71 @@ export function AgentCardModal({ card, lists, onClose, onChanged, onCopy, onArch
                 reset={() => void perform(() => submit("reset", { confirmed: true }))}
               />
             )}
-            {detail.url && (
-              <a className="btn btn-primary w-full" href={detail.url} target="_blank" rel="noopener noreferrer">
-                Revisar no Easefy <ArrowUpRight size={15} />
-              </a>
+            {reviewing && (
+              <div className="space-y-2">
+                <p className="text-xs leading-relaxed text-ink-2">
+                  Confira a ficha que o Easefy preparou e o material informado nesta tarefa antes de gerar as imagens.
+                </p>
+                {!material && <p className="text-xs text-orange">Preencha o material do produto para continuar.</p>}
+                {offerUrl && detail.url && (
+                  <a className="btn min-h-10 w-full" href={detail.url} target="_blank" rel="noopener noreferrer">
+                    Revisar no Easefy <ArrowUpRight size={15} aria-hidden="true" />
+                  </a>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-primary min-h-11 w-full"
+                  disabled={busy || !material || !detail.configured || Boolean(readError)}
+                  onClick={() =>
+                    void perform(async () => {
+                      const confirmed = await askConfirm({
+                        title: "Gerar imagens no Easefy?",
+                        message:
+                          `${offer.title || title}\nMaterial · ${material}\n\n` +
+                          "O Easefy vai usar a ficha do produto e este material para gerar as imagens. " +
+                          "A geração pode consumir saldo da sua conta. A oferta não será publicada.",
+                        confirmLabel: "Confirmar e gerar imagens",
+                      });
+                      if (confirmed) await submit("generate", { material, confirmed: true });
+                    })
+                  }
+                >
+                  <Images size={15} className="shrink-0" aria-hidden="true" /> Confirmar e gerar imagens
+                </button>
+              </div>
+            )}
+            {status === "generating" && (
+              <p className="text-xs leading-relaxed text-ink-2">
+                O agente acompanha a geração e move esta tarefa para Tarefas feitas quando as imagens estiverem prontas.
+              </p>
+            )}
+            {status === "attention" && (
+              <p className="text-xs leading-relaxed text-orange">
+                Confira as imagens na oferta do Easefy e depois atualize o andamento nesta tarefa.
+              </p>
+            )}
+            {(inEasefy || status === "done") && (
+              <button type="button" className="btn min-h-10 w-full" disabled={busy || !detail.configured}
+                onClick={() => void perform(() => submit("sync"))}>
+                <RefreshCw size={15} aria-hidden="true" /> Atualizar andamento
+              </button>
+            )}
+            {offerUrl && detail.url && (
+              <div className="space-y-2">
+                <a className={`btn min-h-10 w-full ${status === "done" ? "btn-primary" : ""}`} href={offerUrl} target="_blank" rel="noopener noreferrer">
+                  Abrir oferta no Easefy <ArrowUpRight size={15} />
+                </a>
+                <button type="button" className="btn min-h-10 w-full" onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(offerUrl);
+                    notify("Link da oferta copiado.");
+                  } catch {
+                    notify("Use o menu do link da oferta para copiar o endereço.", "error");
+                  }
+                }}>
+                  <Copy size={15} /> Copiar link da oferta
+                </button>
+              </div>
             )}
             {(error || readError) && (
               <p role="alert" className="text-sm text-red">
@@ -608,7 +732,7 @@ export function AgentCardModal({ card, lists, onClose, onChanged, onCopy, onArch
             <select
               className="input mt-1"
               value={card.listId}
-              disabled={busy || status === "done"}
+              disabled={busy || inEasefy || status === "done"}
               onChange={(e) => {
                 const toListId = e.target.value;
                 void perform(async () => {

@@ -568,7 +568,7 @@ export function ListColumn({
         </SortableContext>
         {list.cards.length === 0 && (
           <div className="rounded-xl border border-dashed border-line px-3 py-4 text-center text-xs text-ink-3">
-            {agents ? list.kind === "done" ? "Os rascunhos prontos para revisão aparecem aqui." : "Adicione uma tarefa para preparar uma oferta." : organization ? "Sem cartões" : list.kind === "done" ? "Arraste tarefas concluídas para cá" : "Sem tarefas"}
+            {agents ? list.kind === "done" ? "As ofertas com imagens prontas aparecem aqui." : "Adicione uma tarefa para preparar uma oferta." : organization ? "Sem cartões" : list.kind === "done" ? "Arraste tarefas concluídas para cá" : "Sem tarefas"}
           </div>
         )}
       </div>

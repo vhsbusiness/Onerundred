@@ -2,7 +2,8 @@ import type { Prisma } from "@/generated/prisma/client";
 import { prisma } from "./db";
 import { ApiError } from "./errors";
 import { agentBoardId, agentOwner } from "./agent-board";
-import { easefyConfigured, parseOffer, verifiedReviewUrl } from "./agent-offer";
+import { easefyConfigured, parseOffer, validMaterial, verifiedReviewUrl } from "./agent-offer";
+import { syncOffer } from "./agent-generation";
 import { shortText } from "./organizer-input";
 import { boardAccess, ensureDefaultBoard, MAX_CARD_IMAGES, MAX_CARD_IMAGE_CHARS } from "./repo";
 import { mindBranchIds } from "./mind-tree";
@@ -50,15 +51,16 @@ export async function agentDetail(userId: string, id: string): Promise<AgentDeta
   if (!card) throw new ApiError(404, "Demanda não encontrada.");
   const boards = await destinations(userId);
   const job = card.agent;
-  const { title, country, version, gender, giftId, reusedFrom, colors }: Offer = job?.options
+  const { title, country, version, gender, giftId, material = "", reusedFrom, colors }: Offer = job?.options
     ? JSON.parse(job.options)
     : {
         ...parseOffer(card.title, card.description),
+        material: "",
         giftId: "",
       };
   const ids = card.images.map((image) => image.id);
   const offer = {
-    title, country, version, gender, giftId: ids.includes(giftId) ? giftId : "",
+    title, country, version, gender, material, giftId: ids.includes(giftId) ? giftId : "",
     ...(reusedFrom && { reusedFrom }),
     ...(validColorPlan(colors, ids, giftId) && { colors }),
   };
@@ -109,8 +111,10 @@ export function readOffer(body: Input): Offer {
     country: field("country", 2),
     version: field("version", 12),
     gender: field("gender", 10),
+    material: field("material", 1000),
     giftId: field("giftId", 100),
   };
+  if (offer.material && !validMaterial(offer.material)) throw new ApiError(400, "Informe o material em uma única linha.");
   if (
     !["", "uk", "au", "de", "at", "ch", "fr", "jp"].includes(offer.country) ||
     !["1", "2", "3", "respondify", "aquecimento"].includes(offer.version) ||
@@ -124,6 +128,7 @@ export function reviewOffer(offer: Offer, imageIds: string[], configured: boolea
   const missing = [];
   if (!offer.title) missing.push("nome do produto");
   if (!offer.country) missing.push("país");
+  if (!validMaterial(offer.material)) missing.push("material do produto");
   if (!imageIds.some((id) => id !== offer.giftId)) missing.push("foto do produto");
   if (!imageIds.includes(offer.giftId)) missing.push("foto marcada como brinde");
   if (!configured) missing.push("conexão com o Easefy");
@@ -132,6 +137,12 @@ export function reviewOffer(offer: Offer, imageIds: string[], configured: boolea
 
 export async function editJob(userId: string, cardId: string, body: Input) {
   const { action } = body;
+  if (action === "sync" || action === "generate") {
+    if (action === "generate" && (body.confirmed !== true || !validMaterial(body.material)))
+      throw new ApiError(400, "Informe o material e confirme a geração das imagens.");
+    await syncOffer(userId, cardId, action === "generate" && validMaterial(body.material) ? body.material.trim() : undefined);
+    return agentDetail(userId, cardId);
+  }
   await prisma.$transaction(async (tx) => {
     // Serialize edits with the worker before testing whether a send is still allowed.
     const locked = await tx.card.updateMany({
@@ -157,7 +168,13 @@ export async function editJob(userId: string, cardId: string, body: Input) {
     if (action === "resolve" && job.status === "uncertain") {
       const url = verifiedReviewUrl(body.url);
       if (!url) throw new ApiError(400, "Use o link de confirmação do rascunho no seu Easefy.");
-      await finishOffer(tx, userId, cardId, url);
+      await attachDraft(tx, cardId, url);
+      return;
+    }
+    if (action === "material" && job.status === "review") {
+      if (!validMaterial(body.material)) throw new ApiError(400, "Informe o material em uma linha de até 1.000 caracteres.");
+      const options = JSON.stringify({ ...JSON.parse(job.options), material: body.material.trim() });
+      await changeJob(tx, cardId, "review", "Material salvo. Confirme a geração das imagens.", { options });
       return;
     }
     if (action === "cancel") {
@@ -272,13 +289,6 @@ export async function branchToAgent(userId: string, body: Input) {
   });
 }
 
-export async function finishOffer(tx: Tx, userId: string, cardId: string, url: string) {
-  const board = agentOwner(userId);
-  const done = await tx.list.findFirstOrThrow({ where: { board, kind: "done" } });
-  const last = await tx.card.aggregate({ where: { listId: done.id }, _max: { position: true } });
-  await tx.card.update({
-    where: { id: cardId, list: { board } },
-    data: { completedAt: new Date(), listId: done.id, position: (last._max.position ?? -1) + 1 },
-  });
-  await changeJob(tx, cardId, "done", "Rascunho pronto para revisão no Easefy.", { url });
+export async function attachDraft(tx: Tx, cardId: string, url: string) {
+  await changeJob(tx, cardId, "review", "Rascunho no Easefy. Confira o material e confirme a geração das imagens.", { url });
 }

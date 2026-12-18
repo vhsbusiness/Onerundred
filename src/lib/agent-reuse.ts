@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { agentOwner } from "./agent-board";
 import { agentDetail, changeJob, readOffer, reviewOffer } from "./agent-jobs";
-import { configuration, easefyConfigured, photo } from "./agent-offer";
+import { easefyConfigured, getOfferData, getOfferProgress, OfferInputError, photo, validMaterial } from "./agent-offer";
 import type { AgentDetail, OfferCandidate } from "./agent-types";
 import { prisma } from "./db";
 import { ApiError } from "./errors";
@@ -50,49 +50,12 @@ async function access(userId: string, body: Input) {
   } as const;
 }
 
-// O destino vem da configuração do servidor. Limite os bytes recebidos antes de decodificar o JSON.
 async function getEasefy(suffix: string, limit: number) {
-  const config = configuration();
-  if (!config) throw new ApiError(503, "Configure a conexão com o Easefy no servidor.");
   try {
-    const response = await fetch(config.origin + "/api/v1/ofertas" + suffix, {
-      method: "GET",
-      cache: "no-store",
-      redirect: "error",
-      signal: AbortSignal.timeout(30_000),
-      headers: { Authorization: "Bearer " + config.token, Accept: "application/json" },
-    });
-    if (!response.ok) {
-      await response.body?.cancel();
-      if (response.status === 401) throw new ApiError(502, "Verifique a chave do Easefy no servidor.");
-      if (response.status === 403)
-        throw new ApiError(403, "Confira as permissões de leitura e reutilização de ofertas no Easefy.");
-      if (response.status === 404) throw unavailable();
-      if (response.status === 429) throw new ApiError(429, "Aguarde antes de consultar o Easefy novamente.");
-      if ([409, 413, 422].includes(response.status))
-        throw new ApiError(422, "As imagens desta oferta estão incompletas ou fora dos limites do Easefy.");
-      throw new ApiError(502, "Não foi possível consultar o Easefy.");
-    }
-    const reader = response.body?.getReader();
-    if (!reader) throw invalidSource();
-    const chunks: Uint8Array[] = [];
-    let size = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > limit) {
-        await reader.cancel();
-        throw invalidSource();
-      }
-      chunks.push(value);
-    }
-    const data: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-    if (!isObject(data)) throw invalidSource();
-    return data;
-  } catch (err) {
-    if (err instanceof ApiError) throw err;
-    throw new ApiError(502, "Não foi possível ler a resposta do Easefy.");
+    return await getOfferData(suffix, limit);
+  } catch (error) {
+    if (error instanceof OfferInputError) throw new ApiError(error.status, error.message);
+    throw error;
   }
 }
 
@@ -220,7 +183,7 @@ async function localTemplate(userId: string, id: string): Promise<Template> {
   const card = await prisma.card.findFirst({
     where: { id, list: { board: agentOwner(userId) } },
     select: {
-      agent: { select: { options: true } },
+      agent: { select: { options: true, url: true } },
       images: { select: { id: true, data: true }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] },
     },
   });
@@ -228,14 +191,20 @@ async function localTemplate(userId: string, id: string): Promise<Template> {
   const offer = localFields(card.agent.options, card.images);
   const gift = card.images.find((i) => i.id === offer?.giftId);
   if (!offer || !gift) throw unavailable();
+  // Uma oferta antiga pode ter o material só na ficha do Easefy. A cópia local
+  // ainda é útil se a ficha estiver indisponível, mas precisará de revisão.
+  if (!offer.material && card.agent.url && easefyConfigured()) {
+    offer.material = await getOfferProgress(card.agent.url).then((progress) => progress.material).catch(() => "");
+  }
   return { offer, products: card.images.filter((i) => i.id !== gift.id).map((i) => i.data), gift: gift.data };
 }
 
 async function remoteTemplate(id: string): Promise<Template> {
   const data = await getEasefy("/" + id + "/reutilizar", 21 * maxPhoto + 32 * 1024);
-  const { titulo, pais, versao, genero, fotos, fotoBrinde } = data;
+  const { titulo, pais, versao, genero, fotos, fotoBrinde, material = "" } = data;
   if (
     data.id !== id ||
+    (material !== "" && !validMaterial(material)) ||
     !Array.isArray(fotos) ||
     !fotos.length ||
     fotos.length > 20 ||
@@ -245,7 +214,7 @@ async function remoteTemplate(id: string): Promise<Template> {
   )
     throw invalidSource();
   try {
-    const offer = readOffer({ title: titulo, country: pais, version: versao, gender: genero, giftId: "" });
+    const offer = readOffer({ title: titulo, country: pais, version: versao, gender: genero, material, giftId: "" });
     if (!offer.title || !offer.country || offer.title.includes("\0")) throw invalidSource();
     return { offer, products: fotos, gift: fotoBrinde };
   } catch {

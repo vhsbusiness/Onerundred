@@ -33,7 +33,7 @@
   ry: var(--ry);
 }
 .agent-orbit-signal {
-  filter: drop-shadow(0 0 3px var(--orbit-ice)) drop-shadow(0 0 9px var(--orbit-blue));
+  filter: drop-shadow(0 0 3px currentColor) drop-shadow(0 0 9px var(--orbit-blue));
 }
 .agent-orbit-halo, .agent-orbit-agent {
   position: absolute;
@@ -95,22 +95,32 @@
   filter: drop-shadow(0 0 5px var(--orbit-blue));
 }
 .agent-orbit-agent {
+  --node-glow: var(--orbit-sun);
   width: clamp(50px, 10.5cqmin, 78px);
   aspect-ratio: 1;
   transform: translate(var(--rx), 0) translate(-50%, -50%);
   display: grid;
   place-items: center;
   cursor: pointer;
-  background: radial-gradient(100% 100% at 35% 27%, color-mix(in srgb, var(--orbit-sun) 21%, var(--orbit-night)), var(--orbit-night) 68%);
+  background: radial-gradient(100% 100% at 35% 27%, color-mix(in srgb, var(--node-glow) 21%, var(--orbit-night)), var(--orbit-night) 68%);
   border: 2px solid var(--orbit-light);
   box-shadow:
-    0 0 4px 1px var(--orbit-sun), 0 0 18px 2px var(--orbit-sun),
-    0 0 46px 8px color-mix(in srgb, var(--orbit-sun) 44%, transparent),
-    inset 0 0 12px var(--orbit-sun);
+    0 0 4px 1px var(--node-glow), 0 0 18px 2px var(--node-glow),
+    0 0 46px 8px color-mix(in srgb, var(--node-glow) 44%, transparent),
+    inset 0 0 12px var(--node-glow);
 }
 .agent-orbit-agent svg {
-  filter: drop-shadow(0 0 6px var(--orbit-sun));
+  filter: drop-shadow(0 0 6px var(--node-glow));
 }
+.agent-orbit-colors {
+  --node-glow: var(--orbit-pink);
+  width: clamp(46px, 9.5cqmin, 68px);
+  transform: translate(calc(-1 * var(--rx)), 0) translate(-50%, -50%);
+}
+.agent-orbit-colors circle:nth-of-type(1) { color: var(--orbit-ice); }
+.agent-orbit-colors circle:nth-of-type(2) { color: var(--orbit-violet); }
+.agent-orbit-colors circle:nth-of-type(3) { color: var(--orbit-sun); }
+.agent-orbit-colors circle:nth-of-type(4) { color: var(--orbit-pink); }
 .agent-orbit-agent span {
   position: absolute;
   top: calc(100% + 12px);
@@ -123,14 +133,23 @@
   text-shadow: 0 1px 5px var(--color-bg), 0 0 6px var(--color-bg);
 }
 .agent-orbit-agent:hover, .agent-orbit-agent:focus-visible {
-  background: color-mix(in srgb, var(--orbit-sun) 31%, var(--orbit-night));
+  background: color-mix(in srgb, var(--node-glow) 31%, var(--orbit-night));
 }
 .agent-orbit-view button:focus-visible {
   outline: 2px solid var(--color-ink);
   outline-offset: -3px;
 }
 @container (width < 620px) {
-  .agent-orbit-agent span {
+  .agent-orbit-colors {
+  --node-glow: var(--orbit-pink);
+  width: clamp(46px, 9.5cqmin, 68px);
+  transform: translate(calc(-1 * var(--rx)), 0) translate(-50%, -50%);
+}
+.agent-orbit-colors circle:nth-of-type(1) { color: var(--orbit-ice); }
+.agent-orbit-colors circle:nth-of-type(2) { color: var(--orbit-violet); }
+.agent-orbit-colors circle:nth-of-type(3) { color: var(--orbit-sun); }
+.agent-orbit-colors circle:nth-of-type(4) { color: var(--orbit-pink); }
+.agent-orbit-agent span {
     top: calc(100% + 10px);
     width: 84px;
     text-wrap: balance;

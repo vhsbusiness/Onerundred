@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useId, useRef, useSyncExternalStore } from "react";
-import { ShoppingBag, Sparkle } from "lucide-react";
+import { Palette, ShoppingBag, Sparkle } from "lucide-react";
 import { globeRenderer } from "./orbit-globe";
 import "./AgentOrbit.css";
 
@@ -12,15 +12,29 @@ function listenMotion(callback: () => void) {
   return () => query.removeEventListener("change", callback);
 }
 
-type Props = { pulse: number; status: string; onSelect: () => void };
+type Props = { pulse: number; status: string; onSelect: () => void; onSelectColors: () => void };
 
-export default function AgentOrbit({ pulse, status, onSelect }: Props) {
+function illuminate(beam: SVGGElement, reduced: boolean, count = 1) {
+  return reduced
+    ? beam.animate([{ opacity: 0.95 }, { opacity: 0 }], 700)
+    : beam.animate([
+      { opacity: 0, strokeDashoffset: "0" },
+      { opacity: 1, offset: 0.12 },
+      { opacity: 1, offset: 0.89 },
+      { opacity: 0, strokeDashoffset: "-1px" },
+    ], { duration: Math.max(650, Math.min(1300, 3000 / count)), iterations: count, easing: "ease-in-out" });
+}
+
+export default function AgentOrbit({ pulse, status, onSelect, onSelectColors }: Props) {
   const id = useId();
   const scene = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const agent = useRef<HTMLButtonElement>(null);
   const link = useRef<SVGPathElement>(null);
   const signal = useRef<SVGGElement>(null);
+  const colors = useRef<HTMLButtonElement>(null);
+  const colorLink = useRef<SVGPathElement>(null);
+  const colorSignal = useRef<SVGGElement>(null);
   const angle = useRef(-0.73);
   const rotate = useRef<(radians: number) => void>(() => {});
   const moved = useRef(false);
@@ -28,7 +42,11 @@ export default function AgentOrbit({ pulse, status, onSelect }: Props) {
   const paused = useSyncExternalStore(listenMotion, () => matchMedia(reduceMotion).matches, () => true);
 
   useEffect(() => {
-    const root = scene.current!, sphere = canvas.current!, button = agent.current!, path = link.current!;
+    const root = scene.current!, sphere = canvas.current!;
+    const nodes = [
+      { button: agent.current!, path: link.current!, offset: 0 },
+      { button: colors.current!, path: colorLink.current!, offset: Math.PI + 0.34 },
+    ];
     let rx = 0, ry = 0, radius = 0, width = 0, height = 0;
     let renderGlobe: (angle: number) => void;
     const hover = matchMedia("(hover: hover)");
@@ -38,14 +56,16 @@ export default function AgentOrbit({ pulse, status, onSelect }: Props) {
 
     function paint() {
       if (!width || !height) return;
-      const x = Math.cos(angle.current) * rx, y = Math.sin(angle.current) * ry;
-      button.style.transform = `translate3d(${x}px,${y}px,0) translate(-50%,-50%)`;
-      // Traço curvo ancorado à esfera e ao agente, inclusive durante o arraste.
       const cx = width / 2, cy = height / 2;
-      const length = Math.hypot(x, y) || 1;
-      const start = radius * 0.96 / length;
-      const bend = Math.min(0.2, (length - radius) / length * 0.34);
-      path.setAttribute("d", `M${cx+x*start} ${cy+y*start} Q${cx+x*0.65+y*bend} ${cy+y*0.65-x*bend} ${cx+x} ${cy+y}`);
+      for (const { button, path, offset } of nodes) {
+        const a = angle.current + offset;
+        const x = Math.cos(a) * rx, y = Math.sin(a) * ry;
+        button.style.transform = `translate3d(${x}px,${y}px,0) translate(-50%,-50%)`;
+        const length = Math.hypot(x, y) || 1;
+        const start = radius * 0.96 / length;
+        const bend = Math.min(0.2, (length - radius) / length * 0.34);
+        path.setAttribute("d", `M${cx+x*start} ${cy+y*start} Q${cx+x*0.65+y*bend} ${cy+y*0.65-x*bend} ${cx+x} ${cy+y}`);
+      }
       renderGlobe(angle.current * 2);
     }
 
@@ -67,7 +87,7 @@ export default function AgentOrbit({ pulse, status, onSelect }: Props) {
 
     function animate(time: number) {
       if (time - last > 1000 / 32) {
-        if (!drag && !button.matches(":focus-visible") && !(hover.matches && button.matches(":hover"))) {
+        if (!drag && !nodes.some(({ button }) => button.matches(hover.matches ? ":hover, :focus-visible" : ":focus-visible"))) {
           angle.current += Math.min(time - last, 60) * 0.000125;
           paint();
         }
@@ -88,7 +108,7 @@ export default function AgentOrbit({ pulse, status, onSelect }: Props) {
       const x = e.clientX - rect.left - width / 2, y = e.clientY - rect.top - height / 2;
       const center = Math.hypot(x, y) < radius;
       drag = { id: e.pointerId, x, y, start: angle.current, center };
-      const target = button.contains(e.target as Node) ? button : root;
+      const target = nodes.find(({ button }) => button.contains(e.target as Node))?.button ?? root;
       target.setPointerCapture(e.pointerId);
     }
 
@@ -134,16 +154,7 @@ export default function AgentOrbit({ pulse, status, onSelect }: Props) {
     const count = pulse - previous.current;
     previous.current = pulse;
     if (count <= 0) return;
-    const beam = signal.current!;
-    // Apenas eventos do agente disparam o sinal. Com o movimento desligado a linha só acende.
-    const animation = paused
-      ? beam.animate([{ opacity: 0.95 }, { opacity: 0 }], 700)
-      : beam.animate([
-        { opacity: 0, strokeDashoffset: "0" },
-        { opacity: 1, offset: 0.12 },
-        { opacity: 1, offset: 0.89 },
-        { opacity: 0, strokeDashoffset: "-1px" },
-      ], { duration: Math.max(650, Math.min(1300, 3000 / count)), iterations: count, easing: "ease-in-out" });
+    const animation = illuminate(signal.current!, paused, count);
     return () => animation.cancel();
   }, [pulse, paused]);
 
@@ -163,17 +174,25 @@ export default function AgentOrbit({ pulse, status, onSelect }: Props) {
               <stop offset="1" stopColor="var(--orbit-ice)" />
             </linearGradient>
             <path id={id + "-link"} ref={link} pathLength="1" />
+            <path id={id + "-colors"} ref={colorLink} pathLength="1" />
           </defs>
           <g stroke={`url(#${id}-ring)`} strokeLinecap="round" className="agent-orbit-rings">
             <ellipse style={{ rx: "calc(var(--rx) * 1.2)", ry: "calc(var(--ry) * 1.2)" }} strokeDasharray="0.1 7" strokeWidth="1.8" opacity=".55" />
             <ellipse strokeWidth="1.1" opacity=".72" />
             <ellipse style={{ rx: "calc(var(--rx) * .78)", ry: "calc(var(--ry) * .78)" }} opacity=".23" />
           </g>
-          <use href={"#" + id + "-link"} stroke="var(--orbit-ice)" strokeWidth="1" opacity=".38" />
-          <g ref={signal} className="agent-orbit-signal" strokeLinecap="round" opacity="0">
-            <use href={"#" + id + "-link"} stroke="var(--orbit-ice)" strokeWidth="2.5" strokeDasharray={paused ? undefined : "0.2 1"} />
-            {!paused && <use href={"#" + id + "-link"} stroke="var(--orbit-light)" strokeWidth="7" strokeDasharray="0.001 1" />}
-          </g>
+          {[
+            { href: "#" + id + "-link", beam: signal, tone: "var(--orbit-ice)" },
+            { href: "#" + id + "-colors", beam: colorSignal, tone: "var(--orbit-pink)" },
+          ].map(({ href, beam, tone }) => (
+            <g key={href} color={tone} stroke="currentColor">
+              <use href={href} strokeWidth="1" opacity=".42" />
+              <g ref={beam} className="agent-orbit-signal" strokeLinecap="round" opacity="0">
+                <use href={href} strokeWidth="2.5" strokeDasharray={paused ? undefined : "0.2 1"} />
+                {!paused && <use href={href} stroke="var(--orbit-light)" strokeWidth="7" strokeDasharray="0.001 1" />}
+              </g>
+            </g>
+          ))}
         </svg>
         <div className="agent-orbit-halo" aria-hidden="true">
           <div className="agent-orbit-core">
@@ -183,10 +202,20 @@ export default function AgentOrbit({ pulse, status, onSelect }: Props) {
           </div>
         </div>
         <button type="button" ref={agent} className="agent-orbit-agent" title={status} aria-label={`Operador de ofertas, ${status}`}
-          aria-keyshortcuts="ArrowLeft ArrowRight"
+          aria-keyshortcuts="ArrowLeft ArrowRight" aria-haspopup="dialog"
           onClick={e => { if (!e.detail || !moved.current) onSelect(); }}>
           <ShoppingBag aria-hidden="true" size="51%" strokeWidth={1.7} />
           <span>Operador de ofertas</span>
+        </button>
+        <button type="button" ref={colors} className="agent-orbit-agent agent-orbit-colors"
+          aria-keyshortcuts="ArrowLeft ArrowRight" aria-haspopup="dialog"
+          onClick={e => {
+            if (e.detail && moved.current) return;
+            illuminate(colorSignal.current!, paused);
+            onSelectColors();
+          }}>
+          <Palette aria-hidden="true" size="56%" strokeWidth={1.7} />
+          <span>Subagente de cores</span>
         </button>
       </div>
     </div>
