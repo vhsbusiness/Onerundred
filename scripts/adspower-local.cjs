@@ -1,0 +1,236 @@
+// Node 24, em primeiro plano. Ex.: node scripts/adspower-local.cjs --profile=114 [--profile=115] [--dev]
+// ADSPOWER_API_KEY é opcional e fica somente no Mac. Ctrl+C encerra o conector.
+/* eslint-disable @typescript-eslint/no-require-imports -- Script CommonJS autônomo do Node 24. */
+const http = require("node:http");
+const { setTimeout: wait } = require("node:timers/promises");
+/* eslint-enable @typescript-eslint/no-require-imports */
+
+const HOST = "127.0.0.1";
+const PORT = 3218;
+const API = "http://127.0.0.1:50325/api/v2/browser-profile/";
+const ADS = "https://ads.google.com/aw/overview";
+const SCRIPTS = "https://ads.google.com/aw/bulk/scripts/management";
+const validNo = value => typeof value === "string" && /^[1-9]\d{0,15}$/.test(value);
+const unavailable = "Confira se o AdsPower está aberto e se a API local e a chave estão configuradas.";
+const tabFailed = "Não foi possível confirmar a abertura da aba do Google Ads. Confira o perfil no AdsPower.";
+
+class LocalError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function settings(args) {
+  const profiles = new Set();
+  let dev = false;
+  for (const arg of args) {
+    if (arg === "--dev" && !dev) dev = true;
+    else if (arg.startsWith("--profile=") && validNo(arg.slice(10))) profiles.add(arg.slice(10));
+    else throw new LocalError(400, "Use apenas --profile=N e, para testes locais, --dev.");
+  }
+  if (!profiles.size) throw new LocalError(400, "Autorize pelo menos um perfil com --profile=N.");
+  return { profiles, origin: dev ? "http://127.0.0.1:3217" : "https://app.onerundred.com" };
+}
+
+// Executada só no documento da nova aba. A expressão devolve apenas os dígitos.
+const customerOnPage = String.raw`(() => {
+  if (location.origin !== "https://ads.google.com" || location.hostname !== "ads.google.com") return "";
+  const id = document.title.match(/(?:^|\s-\s)(\d{3}-\d{3}-\d{4})\s*-\s*Google Ads\s*$/);
+  return id ? id[1].replace(/-/g, "") : "";
+})()`;
+
+// Só o endpoint de automação local do perfil solicitado. Não enumera abas nem fecha o navegador.
+function newTab(data, Socket, sleep, destination) {
+  const url = data?.ws?.puppeteer;
+  const match = typeof url === "string" && /^ws:\/\/127\.0\.0\.1:([1-9]\d{3,4})\/devtools\/browser\/[a-zA-Z0-9-]{1,128}$/.exec(url);
+  if (!match || +match[1] < 1024 || +match[1] > 65535 || [3217, PORT, 50325].includes(+match[1]) ||
+      (data.debug_port !== undefined && String(data.debug_port) !== match[1])) throw new LocalError(502, tabFailed);
+
+  return new Promise((resolve, reject) => {
+    const socket = new Socket(url);
+    let opened = false, done = false, id = 0, sessionId;
+    let timer = setTimeout(() => finish(), 10_000);
+    function finish(customerId) {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      socket.onopen = socket.onmessage = socket.onerror = socket.onclose = null;
+      socket.close();
+      if (opened) resolve(customerId);
+      else reject(new LocalError(502, tabFailed));
+    }
+    function send(method, params) {
+      if (done) return;
+      try {
+        socket.send(JSON.stringify({ id: ++id, method, params, sessionId }));
+      } catch { finish(); }
+    }
+    function readNewTab() {
+      send("Runtime.evaluate", { expression: customerOnPage, returnByValue: true, silent: true });
+    }
+    socket.onclose = socket.onerror = () => finish();
+    socket.onopen = () => send("Target.createTarget", { url: destination });
+    socket.onmessage = event => {
+      try {
+        const reply = JSON.parse(event.data);
+        if (!id || reply.id !== id || reply.sessionId !== sessionId) return;
+        if (id === 1) {
+          const targetId = reply.result?.targetId;
+          if (reply.error || typeof targetId !== "string" || !targetId) return finish();
+          opened = true;
+          clearTimeout(timer);
+          timer = setTimeout(() => finish(), 15_000);
+          return send("Target.attachToTarget", { targetId, flatten: true });
+        }
+        if (id === 2) {
+          sessionId = reply.result?.sessionId;
+          if (reply.error || typeof sessionId !== "string" || !sessionId) return finish();
+          return readNewTab();
+        }
+        const value = reply.result?.result?.value;
+        if (!reply.error && !reply.result?.exceptionDetails && typeof value === "string" && /^\d{10}$/.test(value)) {
+          return finish(value);
+        }
+        // A transição entre documentos pode invalidar o contexto antes do carregamento.
+        if (id >= 32) return finish();
+        sleep(500).then(readNewTab, () => finish());
+      } catch { finish(); }
+    };
+  });
+}
+
+async function readBody(stream, max, error, invalid = error) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of stream) {
+    size += chunk.byteLength;
+    if (size > max) throw error;
+    chunks.push(chunk);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch { throw invalid; }
+}
+
+function createConnector(args, { apiKey, request = fetch, Socket = WebSocket, sleep = wait } = {}) {
+  const { profiles, origin } = settings(args);
+  let busy = false;
+  let nextCall = 0;
+
+  async function api(profileNo, path, body) {
+    // Respeita inclusive endpoints limitados a uma chamada por segundo, sem repetir operações.
+    const delay = nextCall - Date.now();
+    if (delay > 0) await sleep(delay);
+    nextCall = Date.now() + 1050;
+    const headers = {};
+    if (apiKey) headers.Authorization = "Bearer " + apiKey;
+    if (body) headers["Content-Type"] = "application/json";
+    const response = await request(API + path, {
+      method: body ? "POST" : "GET", headers, body: body && JSON.stringify(body),
+      redirect: "error", credentials: "omit", cache: "no-store",
+      signal: AbortSignal.timeout(path === "start" ? 60_000 : 8000),
+    });
+    if (!response.ok || !response.body) {
+      await response.body?.cancel();
+      throw new LocalError(502, unavailable);
+    }
+    const json = await readBody(response.body, 256 * 1024, new LocalError(502, unavailable));
+    const no = json?.data?.profile_no;
+    if (json?.code !== 0 || !json.data ||
+        (no !== undefined && no !== profileNo && !(Number.isSafeInteger(no) && String(no) === profileNo)))
+      throw new LocalError(502, unavailable);
+    return json.data;
+  }
+
+  async function openTab(profileNo, destination) {
+    if (!validNo(profileNo)) throw new LocalError(400, "Informe o número do perfil como texto.");
+    if (!profiles.has(profileNo)) throw new LocalError(403, "Perfil não autorizado neste conector.");
+    if (busy) throw new LocalError(409, "Aguarde a abertura atual terminar.");
+    busy = true;
+    try {
+      const current = await api(profileNo, "active?profile_no=" + profileNo);
+      if (current.status !== "Active" && current.status !== "Inactive") throw new LocalError(502, unavailable);
+      const data = current.status === "Active" ? current : await api(profileNo, "start", {
+        profile_no: profileNo, last_opened_tabs: "0", cdp_mask: "0", password_filling: "0", password_saving: "0",
+      });
+      const customerId = await newTab(data, Socket, sleep, destination);
+      return customerId ? { opened: true, profileNo, customerId } : { opened: true, profileNo };
+    } catch (error) {
+      if (error instanceof LocalError) throw error;
+      throw new LocalError(502, unavailable);
+    } finally { busy = false; }
+  }
+
+  function openAds(profileNo) { return openTab(profileNo, ADS); }
+  function openScripts(profileNo) { return openTab(profileNo, SCRIPTS); }
+
+  async function handle(req, res) {
+    const h = req.headers;
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Vary", "Origin");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    function reply(status, body) {
+      if (status >= 400) res.setHeader("Connection", "close");
+      res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
+      res.end(JSON.stringify(body));
+    }
+    if (req.socket.remoteAddress !== HOST || h.host !== HOST + ":" + PORT || h.origin !== origin ||
+        req.headersDistinct.host?.length !== 1 || req.headersDistinct.origin?.length !== 1) {
+      return reply(403, { error: "Origem não autorizada." });
+    }
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    if (req.url !== "/open" && req.url !== "/scripts") return reply(404, { error: "Rota inválida." });
+    if (req.method === "OPTIONS") {
+      const ask = (h["access-control-request-headers"] || "").toLowerCase().split(",").map(s => s.trim());
+      if (h["access-control-request-method"] !== "POST" || !ask.includes("x-onerundred-local") ||
+          ask.some(name => !["content-type", "x-onerundred-local"].includes(name))) {
+        return reply(403, { error: "Solicitação não permitida." });
+      }
+      res.setHeader("Access-Control-Allow-Methods", "POST");
+      res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Onerundred-Local");
+      if (h["access-control-request-private-network"] === "true") res.setHeader("Access-Control-Allow-Private-Network", "true");
+      return reply(204);
+    }
+    if (req.method !== "POST") return reply(405, { error: "Use POST." });
+    if (h["x-onerundred-local"] !== "1") return reply(403, { error: "Cabeçalho obrigatório ausente ou inválido." });
+    if (!/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(h["content-type"]) ||
+        req.headersDistinct["content-type"]?.length !== 1 || h["content-encoding"]) {
+      return reply(415, { error: "Envie JSON em UTF-8." });
+    }
+    const tooLarge = new LocalError(413, "Limite de 1 KiB por pedido.");
+    const bad = "Envie apenas o número do perfil em profileNo.";
+    try {
+      if (Number(h["content-length"]) > 1024) throw tooLarge;
+      const body = await readBody(req.iterator({ destroyOnReturn: false }), 1024, tooLarge, new LocalError(400, bad));
+      if (!body || Object.keys(body).length !== 1 || !Object.hasOwn(body, "profileNo")) return reply(400, { error: bad });
+      const open = req.url === "/scripts" ? openScripts : openAds;
+      return reply(200, await open(body.profileNo));
+    } catch (error) {
+      if (error instanceof LocalError) return reply(error.status, { error: error.message });
+      return reply(400, { error: bad });
+    }
+  }
+  return { openAds, openScripts, handle };
+}
+
+if (require.main === module) {
+  try {
+    if (process.env.NODE_USE_ENV_PROXY === "1" || process.execArgv.includes("--use-env-proxy") ||
+        /(?:^|\s)--use-env-proxy(?:\s|$)/.test(process.env.NODE_OPTIONS || "")) {
+      throw new LocalError(400, "O conector requer conexão direta às portas locais.");
+    }
+    const { handle } = createConnector(process.argv.slice(2), { apiKey: process.env.ADSPOWER_API_KEY });
+    const server = http.createServer({ maxHeaderSize: 8192, headersTimeout: 5000, requestTimeout: 8000 }, handle);
+    server.on("error", () => {
+      console.error("Não foi possível abrir a porta local 3218.");
+      process.exitCode = 1;
+    });
+    server.listen(PORT, HOST, () => console.log("Conector ativo em 127.0.0.1:3218. Ctrl+C para encerrar."));
+  } catch (error) {
+    console.error(error instanceof LocalError ? error.message : "Falha ao iniciar o conector local.");
+    process.exitCode = 1;
+  }
+}
+
+module.exports = { createConnector };

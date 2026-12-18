@@ -8,6 +8,7 @@ import { http } from "@/lib/client";
 import { ADS_ENDPOINT, adsSteps, dailyBudget, nextStep, type AdsConfig, type AdsStep, type AdsView } from "@/lib/ads-types";
 import { AGENT_LABEL, type AgentOverview } from "@/lib/agent-types";
 import "./AdsModal.css";
+import { openProfile, ProfileAction } from "./AdsProfile";
 
 type Props = { initialId?: string; campaigns?: AgentOverview["tasks"]; onClose: () => void; onChanged: () => void };
 const titles = {
@@ -31,7 +32,6 @@ function Connections({ config: c }: { config: AdsConfig }) {
       <h3>Integrações</h3>
       {(
         [
-          ["Google Ads", c.google],
           ["Páginas Easefy", c.easefy],
           ["GoDaddy", c.godaddy],
           ["YouTube", c.youtube],
@@ -106,20 +106,32 @@ function Brief({ config: c }: { config: AdsConfig }) {
           <input className="input uppercase" required name="country" maxLength={2} minLength={2} placeholder="BR, AU, US…" />
         </label>
         <label>
-          ID do Google Ads
+          Nº do perfil AdsPower
           <input
             className="input"
             autoComplete="off"
-            name="customerId"
+            name="profileNo"
             required
-            placeholder="123-456-7890"
+            placeholder="Ex. 114"
             inputMode="numeric"
-            maxLength={14}
+            pattern="[1-9][0-9]{0,9}"
+            maxLength={10}
           />
         </label>
         <label>
           Orçamento médio diário
           <input className="input" value="R$ 30,00" readOnly />
+        </label>
+        <label className="col-span-full">
+          ID do Google Ads · opcional para conferência
+          <input
+            className="input"
+            autoComplete="off"
+            name="customerId"
+            placeholder="Detectar pelo perfil aberto no Mac"
+            inputMode="numeric"
+            maxLength={14}
+          />
         </label>
         <label className="col-span-full">
           Subdomínio da página
@@ -165,8 +177,8 @@ function Brief({ config: c }: { config: AdsConfig }) {
       <div className="space-y-3">
         <Connections config={c} />
         <p className="text-xs leading-relaxed text-ink-2">
-          A primeira etapa salva o cartão e sugere textos. Nenhuma cobrança ou publicação ocorre aqui. A campanha será criada
-          pausada.
+          A ordem salva os textos sem custo. Para conferir a conta, mantenha o AdsPower e o conector abertos no Mac. A
+          campanha será criada pausada.
         </p>
         <button className="btn btn-primary w-full min-h-11">
           Preparar ordem <ChevronRight size={16} />
@@ -184,10 +196,12 @@ export function AdsModal({ initialId, campaigns = [], onClose, onChanged }: Prop
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState(false);
-  const [cloud, setCloud] = useState(false);
+  const [useApi, setUseApi] = useState(true);
   const locked = useRef(false);
   const o = view?.order;
   const step = o && nextStep(o);
+  const cloud = useApi && !o?.videoId;
+  const localScript = !!o?.profileNo && (step === "goals" || step === "campaign");
   const poll = !!o?.poll || view?.status === "adsBusy";
   const fetchId = useRef(0);
   useEffect(() => {
@@ -235,7 +249,7 @@ export function AdsModal({ initialId, campaigns = [], onClose, onChanged }: Prop
 
   function openCard(target: string) {
     setEditing(false);
-    setCloud(false);
+    setUseApi(true);
     setList(false);
     setError("");
     setView(undefined);
@@ -256,47 +270,52 @@ export function AdsModal({ initialId, campaigns = [], onClose, onChanged }: Prop
       const upload = file instanceof File && file.size > 0;
       const fields = Object.fromEntries(data);
       delete fields.videoFile;
+      if (o?.profileNo && action === "account") {
+        fields.detectedId = await openProfile(o.profileNo, o.customerId);
+        fields.profileNo = o.profileNo;
+      }
       const payVideo = action === "video" && cloud;
       if (upload && fields.videoId) throw new Error("Escolha o arquivo ou o link do vídeo.");
-      const confirmText = !o
-        ? ""
-        : action === "page"
-          ? "O Easefy vai gerar a foto da página de " +
-            o.product +
-            " e debitar o custo real da geração. É necessário pelo menos US$ 1 de saldo. A página ficará em rascunho."
-          : action === "dns"
-            ? "Autorizar a GoDaddy a criar o CNAME de " +
-              o.domain +
-              " para " +
-              o.page?.target +
-              "? Um conflito interrompe a etapa."
-            : action === "publish"
-              ? "A página de " +
-                o.product +
-                " ficará pública em https://" +
+      const confirmText =
+        !o || (localScript && !editing)
+          ? ""
+          : action === "page"
+            ? "O Easefy vai gerar a foto da página de " +
+              o.product +
+              " e debitar o custo real da geração. É necessário pelo menos US$ 1 de saldo. A página ficará em rascunho."
+            : action === "dns"
+              ? "Autorizar a GoDaddy a criar o CNAME de " +
                 o.domain +
-                "/ assim que o DNS e o certificado forem validados."
-              : action === "goals"
-                ? "Usar ou criar as conversões de compra e visualização na conta " +
-                  o.customerId +
-                  "? A criação pode ativar o acompanhamento de conversões e afetar metas padrão."
-                : action === "campaign"
-                  ? "Criar campanha Demand Gen pausada na conta " +
+                " para " +
+                o.page?.target +
+                "? Um conflito interrompe a etapa."
+              : action === "publish"
+                ? "A página de " +
+                  o.product +
+                  " ficará pública em https://" +
+                  o.domain +
+                  "/ assim que o DNS e o certificado forem validados."
+                : action === "goals"
+                  ? "Usar ou criar as conversões de compra e visualização na conta " +
                     o.customerId +
-                    ", para " +
-                    o.country +
-                    ", com destino " +
-                    o.page?.link +
-                    " e média de R$ 30 por dia? Depois da ativação, o gasto de um dia pode chegar a R$ 60."
-                  : payVideo
-                    ? "O Google Cloud vai gerar um vídeo de 10 s em 720p com o Omni 1.2 Flash por aproximadamente US$ 0,70, fora do saldo do Flow. O resultado será enviado como não listado ao canal " +
-                      fields.channelId +
-                      ". Pessoas com o link poderão assistir. Se o envio falhar, a geração ainda pode ser cobrada."
-                    : upload
-                      ? "Enviar o vídeo como não listado para o canal " +
+                    "? A criação pode ativar o acompanhamento de conversões e afetar metas padrão."
+                  : action === "campaign"
+                    ? "Criar campanha Demand Gen pausada na conta " +
+                      o.customerId +
+                      ", para " +
+                      o.country +
+                      ", com destino " +
+                      o.page?.link +
+                      " e média de R$ 30 por dia? Depois da ativação, o gasto de um dia pode chegar a R$ 60."
+                    : payVideo
+                      ? "O Google Cloud vai gerar um vídeo de 10 s em 720p com o Omni 1.2 Flash por aproximadamente US$ 0,70, fora do saldo do Flow. O resultado será enviado como não listado ao canal " +
                         fields.channelId +
-                        "? Qualquer pessoa com o link poderá assistir."
-                      : "";
+                        ". Pessoas com o link poderão assistir. Se o envio falhar, a geração ainda pode ser cobrada."
+                      : upload
+                        ? "Enviar o vídeo como não listado para o canal " +
+                          fields.channelId +
+                          "? Qualquer pessoa com o link poderá assistir."
+                        : "";
       if (
         confirmText &&
         !(await askConfirm({
@@ -333,7 +352,7 @@ export function AdsModal({ initialId, campaigns = [], onClose, onChanged }: Prop
           cardId: id,
           version: view?.version,
           priority: Number(fields.priority),
-          confirmed: !!confirmText,
+          confirmed: !!confirmText || localScript,
           confirmCost: (action === "page" || payVideo) && !!confirmText,
           cloud: payVideo,
           retryChecked: fields.retryChecked === "on",
@@ -348,7 +367,7 @@ export function AdsModal({ initialId, campaigns = [], onClose, onChanged }: Prop
       setView(next);
       setId(next.order.id);
       setEditing(false);
-      setCloud(false);
+      setUseApi(!next.order.uploadPending);
       onChanged();
     } catch (err) {
       setError(message(err));
@@ -360,10 +379,10 @@ export function AdsModal({ initialId, campaigns = [], onClose, onChanged }: Prop
   const paused = view?.status === "done";
   const gated =
     !!config &&
-    ((["account", "goals", "campaign"].includes(step || "") && !config.google) ||
+    ((!o?.profileNo && ["account", "goals", "campaign"].includes(step || "") && !config.google) ||
       (["page", "publish"].includes(step || "") && !config.easefy) ||
       (step === "dns" && !config.godaddy) ||
-      (step === "video" && !config.youtube));
+      (step === "video" && (!config.youtube || (cloud && !config.cloud))));
   return (
     <Modal
       open
@@ -426,7 +445,7 @@ export function AdsModal({ initialId, campaigns = [], onClose, onChanged }: Prop
                 <div className="min-w-0 space-y-4">
                   <div className="flex flex-wrap gap-2 text-sm">
                     <span className="pill">{o.country}</span>
-                    <span className="pill">{o.account || o.customerId}</span>
+                    <span className="pill">{o.account || (o.profileNo ? "Perfil " + o.profileNo : o.customerId)}</span>
                     <span className="pill">R$ 30/dia em média</span>
                     {paused && <span className="pill pill-green">Pausada</span>}
                   </div>
@@ -473,6 +492,15 @@ export function AdsModal({ initialId, campaigns = [], onClose, onChanged }: Prop
                         {o.videoId && <Out url={"https://youtu.be/" + o.videoId}>Ver vídeo</Out>}
                         {o.campaign && <Out url={o.campaign.url}>Abrir campanha pausada</Out>}
                       </div>
+                      {step === "account" && o.profileNo && (
+                        <p className="text-sm text-ink-2">
+                          Abra o AdsPower e o conector no Mac. Vou conferir a conta em uma nova aba do perfil {o.profileNo}.
+                          {o.customerId && " ID esperado · " + o.customerId}
+                        </p>
+                      )}
+                      {o.profileNo && (step === "goals" || step === "campaign" || step === "billing") && (
+                        <ProfileAction key={step} step={step} view={view} />
+                      )}
                       {step === "page" && <Model config={config} selected={o.modelId} />}
                       {step === "dns" && (
                         <p className="text-sm">
@@ -498,7 +526,7 @@ export function AdsModal({ initialId, campaigns = [], onClose, onChanged }: Prop
                             >
                               <Copy size={14} /> Copiar
                             </button>
-                            <Out url="https://labs.google/fx/tools/flow">Abrir Flow</Out>
+                            {!cloud && <Out url="https://labs.google/fx/tools/flow">Abrir Flow</Out>}
                             <Out url="https://www.youtube.com/channel_switcher">Meus canais</Out>
                           </div>
                           <label>
@@ -514,13 +542,9 @@ export function AdsModal({ initialId, campaigns = [], onClose, onChanged }: Prop
                           </label>
                           {!o.videoId && (
                             <label className="ads-check">
-                              <input
-                                type="checkbox"
-                                checked={cloud}
-                                onChange={(e) => setCloud(e.target.checked)}
-                                disabled={!config.cloud}
-                              />{" "}
-                              Gerar na nuvem e enviar ao YouTube · cerca de US$ 0,70 {config.cloud ? "" : "· Cloud pendente"}
+                              <input type="checkbox" checked={cloud} onChange={(e) => setUseApi(e.target.checked)} /> Gerar
+                              pela API do Google e enviar ao YouTube · cerca de US$ 0,70{" "}
+                              {config.cloud ? "" : "· Cloud pendente"}
                             </label>
                           )}
                           {!cloud && (
@@ -556,7 +580,7 @@ export function AdsModal({ initialId, campaigns = [], onClose, onChanged }: Prop
                       )}
                       {step === "billing" && (
                         <div className="space-y-3">
-                          <Out url="https://ads.google.com/aw/overview">Conferir no Google Ads</Out>
+                          {!o.profileNo && <Out url="https://ads.google.com/aw/overview">Conferir no Google Ads</Out>}
                           <p className="text-xs text-ink-2">
                             Confira as ações de compra e visualização, instale e teste as tags no site. Informe o cartão
                             somente no Google.
@@ -571,7 +595,7 @@ export function AdsModal({ initialId, campaigns = [], onClose, onChanged }: Prop
                           </label>
                         </div>
                       )}
-                      {step === "campaign" && (
+                      {!o.profileNo && step === "campaign" && (
                         <label className="ads-check">
                           <input type="checkbox" required name="commercial" /> O anúncio é comercial e não contém propaganda
                           política da União Europeia.
@@ -582,11 +606,17 @@ export function AdsModal({ initialId, campaigns = [], onClose, onChanged }: Prop
                       </p>
                       {step && (
                         <button className="btn btn-primary min-h-11 w-full" disabled={gated || !!o.poll}>
-                          {o.poll
-                            ? "Conferindo automaticamente…"
-                            : step === "video"
-                              ? "Continuar com o vídeo"
-                              : titles[step]}
+                          {localScript
+                            ? "Registrar resultado do Google Ads"
+                            : step === "account" && o.profileNo
+                              ? "Abrir perfil e conferir conta"
+                              : o.poll
+                                ? "Conferindo automaticamente…"
+                                : step === "video"
+                                  ? cloud
+                                    ? "Revisar geração e envio"
+                                    : "Continuar com o vídeo"
+                                  : titles[step]}
                         </button>
                       )}
                       {gated && <Connections config={config} />}

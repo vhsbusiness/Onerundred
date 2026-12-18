@@ -29,23 +29,21 @@ function customerNumber(value: string) {
   return typeof value === "string" && /^(?:\d{10}|\d{3}-\d{3}-\d{4})$/.test(value) ? value.replaceAll("-", "") : "";
 }
 function config() {
-  const developer = process.env.GOOGLE_ADS_DEVELOPER_TOKEN;
   const client = process.env.GOOGLE_ADS_CLIENT_ID;
   const secret = process.env.GOOGLE_ADS_CLIENT_SECRET;
   const refresh = process.env.GOOGLE_ADS_REFRESH_TOKEN;
   const login = process.env.GOOGLE_ADS_LOGIN_CUSTOMER_ID;
   const accounts = (process.env.GOOGLE_ADS_CUSTOMER_IDS ?? "").split(",").map((v) => customerNumber(v.trim()));
   if (
-    !developer ||
     !client ||
     !secret ||
     !refresh ||
-    [developer, client, secret, refresh].some((s) => !/^[\x21-\x7e]{1,8192}$/.test(s)) ||
+    [client, secret, refresh].some((s) => !/^[\x21-\x7e]{1,8192}$/.test(s)) ||
     accounts.includes("") ||
     (login && !customerNumber(login))
   )
     return null;
-  return { developer, client, secret, refresh, accounts, manager: login ? customerNumber(login) : "" };
+  return { client, secret, refresh, accounts, manager: login ? customerNumber(login) : "" };
 }
 
 export function googleConfigured(): boolean {
@@ -115,7 +113,6 @@ async function connect(customerId: string) {
   const headers = {
     "Content-Type": "application/json",
     Authorization: "Bearer " + oauth.access_token,
-    "developer-token": cfg.developer,
     ...(cfg.manager && { "login-customer-id": cfg.manager }),
   };
   async function search(query: string): Promise<Fields[]> {

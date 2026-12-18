@@ -24,6 +24,7 @@ export type AdsPage = {
 };
 export type AdsOrder = {
   id: string;
+  profileNo?: string;
   product: string;
   country: string;
   business: string;

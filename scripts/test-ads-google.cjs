@@ -36,7 +36,7 @@ beforeEach(() => {
   Object.assign(process.env, {
     GOOGLE_ADS_CUSTOMER_IDS: customerId, GOOGLE_ADS_LOGIN_CUSTOMER_ID: "2345678901",
     GOOGLE_ADS_CLIENT_ID: "client", GOOGLE_ADS_CLIENT_SECRET: secret,
-    GOOGLE_ADS_REFRESH_TOKEN: "refresh", GOOGLE_ADS_DEVELOPER_TOKEN: "developer",
+    GOOGLE_ADS_REFRESH_TOKEN: "refresh",
   });
   calls = [];
   goals = structuredClone(actions);
@@ -97,7 +97,7 @@ test("somente contas autorizadas e habilitadas em BRL", async () => {
     assert.equal(options.redirect, "error");
     if (url.includes("oauth2")) continue;
     assert.ok(url.startsWith("https://googleads.googleapis.com/v26/" + base + "/"));
-    assert.equal(options.headers["developer-token"], "developer");
+    assert.equal(options.headers["developer-token"], undefined);
     assert.equal(options.headers["login-customer-id"], "2345678901");
     assert.equal(options.headers.Authorization, "Bearer test-oauth");
   }

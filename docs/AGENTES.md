@@ -38,7 +38,14 @@ Confira as miniaturas e use as setas ou os seletores da copy para ajustar. **Rec
 
 ## Google Ads
 
-Em **Agentes**, abra **Google Ads** ou **Abrir quadro → Nova ordem de Google Ads**. O acesso é exclusivo de administradores. Uma ordem reúne uma conta de anunciante em reais, produto, marca, país, subdomínio, modelo do Easefy e canal do YouTube. Os dados variam por ordem. O formulário aceita o ID do canal ou o endereço com `/channel/`. É possível criar a ordem antes de conectar os serviços.
+Em **Agentes**, abra **Google Ads** ou **Abrir quadro → Nova ordem de Google Ads**. O acesso é exclusivo de administradores. Cada ordem recebe um número de perfil do AdsPower, produto, marca, país, subdomínio e, quando disponíveis, modelo do Easefy e ID do canal do YouTube. O ID do Google Ads é opcional para conferência. Se o perfil abrir outra conta, o cartão interrompe a etapa. É possível criar a ordem antes de conectar os serviços.
+
+### AdsPower no Mac
+
+1. Abra o AdsPower e mantenha a API local disponível na porta 50325. Abra `scripts/Abrir-AdsPower.command` e digite os números de perfis autorizados separados por espaços. Alternativamente, execute `node scripts/adspower-local.cjs --profile=114` com Node 24 e substitua 114 pelo perfil escolhido. O parâmetro pode ser repetido. Se o AdsPower exigir uma chave, configure `ADSPOWER_API_KEY` apenas no ambiente do processo local.
+2. Mantenha a janela aberta e autorize o acesso à rede local quando o navegador pedir. Em produção, o conector escuta somente em 127.0.0.1:3218 e só aceita a origem https://app.onerundred.com. A opção de desenvolvimento `--dev` aceita exclusivamente http://127.0.0.1:3217. Ctrl+C encerra o conector.
+3. Clique em **Abrir perfil e conferir conta**. O conector abre uma nova aba no perfil selecionado e lê apenas o ID exibido no título do Google Ads. Se a sessão expirar ou houver verificação, faça o login diretamente na janela do Google. Uma conexão local bloqueada impede esta etapa. Não cole senhas nem credenciais no nome do perfil.
+4. Para as conversões e depois para a campanha, use **Abrir Scripts e preparar código**. Confira a conta, copie o código para um novo script em **Ferramentas → Ações em massa → Scripts**, autorize no Google e execute uma única vez. O script confere conta e moeda. Não agende a execução. A prévia não gera comprovante. Copie somente a linha que começa por `ONERUNDRED:` nos registros para o campo de resultado no cartão. O servidor valida ordem, conta, etapa e identificadores. O registro manual é uma declaração de quem executou o script, sem verificação independente pela API. Não cole dados de outras abas.
 
 Ao salvar, o Onerundred sugere títulos e descrição por modelos de texto locais. Confira o idioma, a marca e a correspondência entre o produto, o modelo da página e o criativo antes de autorizar qualquer criação. Selecione um ramo de mapa privado para que o agente registre cada etapa concluída, com links e autoria. Se o ramo for removido, bloqueado ou compartilhado, a gravação no mapa para.
 
@@ -48,11 +55,11 @@ Use variáveis protegidas no servidor. Cada conexão externa é comum aos admini
 
 | Integração | Configuração e validação |
 | --- | --- |
-| [Google Ads](https://developers.google.com/google-ads/api/rest/auth) | Configure `GOOGLE_ADS_DEVELOPER_TOKEN`, `GOOGLE_ADS_CLIENT_ID`, `GOOGLE_ADS_CLIENT_SECRET`, `GOOGLE_ADS_REFRESH_TOKEN` com escopo adwords e `GOOGLE_ADS_CUSTOMER_IDS` com os IDs autorizados separados por vírgulas. Se houver conta gerente, use `GOOGLE_ADS_LOGIN_CUSTOMER_ID`. Valide a conta em modo de leitura antes de autorizar as ações. |
+| [Google Ads Scripts](https://developers.google.com/google-ads/scripts/docs/authorization) | Autorize os scripts na conta correta do perfil local. O fluxo do AdsPower dispensa credencial de Google Ads no servidor. |
 | Easefy | Mantenha `EASEFY_URL`. Configure `EASEFY_AQUECIMENTO_API_KEY` com a chave de serviço exclusiva de páginas. No Easefy, siga o procedimento de registro e revogação no README. A primeira prova de conexão é a lista de modelos. |
 | [GoDaddy](https://developer.godaddy.com/en/docs/api-users/domains/manage/dns) | Ative o acesso à API de DNS da sua zona com `GODADDY_PAT` ou `GODADDY_API_KEY` e `GODADDY_API_SECRET`. Confira o nome e o alvo do CNAME antes de aceitar. O agente rejeita conflitos detectados. A leitura e a criação são chamadas separadas. |
 | [YouTube](https://developers.google.com/youtube/v3/docs/videos/insert) | Crie o canal, configure o OAuth do proprietário com youtube.readonly e youtube.upload em `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_REFRESH_TOKEN`. O canal informado deve ser o autorizado. O YouTube pode restringir vídeos de projetos sem auditoria a privados. |
-| [Google Cloud opcional](https://docs.cloud.google.com/gemini/platform/models/video/generate-videos-from-text) | Use um projeto com faturamento e acesso ao modelo Gemini Omni 1.2 Flash. Defina `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_CLIENT_EMAIL` e `GOOGLE_CLOUD_PRIVATE_KEY` de conta de serviço dedicada com permissões mínimas de geração. Deixar sem preencher desativa a opção paga. |
+| [Vídeo no Google Cloud](https://docs.cloud.google.com/gemini/platform/models/video/generate-videos-from-text) | O cartão prioriza a API. Use um projeto com faturamento e acesso ao modelo Gemini Omni 1.2 Flash. Defina `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_CLIENT_EMAIL` e `GOOGLE_CLOUD_PRIVATE_KEY` de conta de serviço dedicada com permissões mínimas de geração. O envio ao YouTube informa o uso de conteúdo sintético. Deixar sem preencher desativa a geração paga. |
 
 ### Execução e custos
 
@@ -62,4 +69,4 @@ Use variáveis protegidas no servidor. Cada conexão externa é comum aos admini
 4. Confira as ações de compra e de visualização. As ações compatíveis são reutilizadas. Em caso de ambiguidade ou de risco para campanhas em execução, revise a conta no Google Ads. Instale e teste as tags no site, confirme a identidade e faça o cadastro de pagamento diretamente no Google. O agente recebe apenas a sua confirmação.
 5. Revise o país, as metas padrão, a URL, o vídeo e a declaração de conteúdo comercial. A campanha Demand Gen para YouTube é criada pausada com orçamento médio de R$ 30 por dia. Se o mínimo permitido exceder o valor, a operação para. O cartão guarda o link e só é concluído após confirmação da campanha pausada. Ativação manual no Google Ads. O agente não produz visitas ou conversões artificiais.
 
-O fluxo usa o servidor do Onerundred e não controla perfis do AdsPower ou o computador do administrador. Para testar sem custos, execute `npm run test:agents` com o cliente SQLite. O teste simula as integrações, incluindo a autorização do vídeo e a retomada depois de uma falha.
+Os serviços de página, DNS e vídeo usam o servidor. A abertura do Google Ads usa o Mac com o perfil escolhido. Para testar sem custos, execute `npm run test:agents` com o cliente SQLite. O teste simula as integrações, incluindo o conector, a autorização do vídeo e a retomada depois de uma falha.

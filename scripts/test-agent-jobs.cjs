@@ -917,3 +917,36 @@ test("Ads · cliente de páginas valida o resultado, a credencial própria e a i
   response.dominio = "outro.exemplo.test";
   await assert.rejects(page.easePage(o,"get"));
 });
+
+test("AdsPower · restringe conta e comprovantes à ordem e dispensa OAuth do Google Ads", async t => {
+  const api = mockAdsNetwork(t);
+  const {id} = await setup();
+  await assert.rejects(adsTask(id,{profileNo:"114,115"}));
+  const ad = await adsTask(id,{profileNo:"114",customerId:""});
+  const detectedId = "1234567890";
+  assert.equal(nextStep((await ad.send("account",{profileNo:"115",detectedId})).order),"account");
+  assert.equal(nextStep((await ad.send("account",{profileNo:"114",detectedId})).order),"page");
+  assert.equal(api.account.mock.callCount(),0);
+  await ad.send("page",{confirmCost:true});
+  await ad.send("dns",cname);
+  await ad.send("publish",{domain:adsInput.domain,confirmed:true});
+  await ad.send("video",{videoId:adVideo.videoId});
+  const receipt = fields => "ONERUNDRED:" + JSON.stringify({customerId:detectedId,orderId:ad.id,...fields});
+  const goals = {action:"goals",purchase:"1234",pageView:"5678"};
+  for(const mismatch of [{orderId:"outra"},{customerId:"0000000000"},{action:"campaign"},{pageView:"1234"}]){
+    const v=await ad.send("goals",{confirmed:true,receipt:receipt({...goals,...mismatch})});
+    assert.equal(nextStep(v.order),"goals");
+  }
+  assert.equal(nextStep((await ad.send("goals",{confirmed:true,receipt:receipt(goals)})).order),"billing");
+  assert.equal(api.goals.mock.callCount(),0);
+  await ad.send("billing",{tagsReady:true,paymentReady:true});
+  const confirm = {commercial:true,dailyBudget:30,confirmed:true};
+  const finish = status => ad.send("campaign",{...confirm,receipt:receipt({action:"campaign",campaignId:"12345",status})});
+  assert.equal((await finish("ENABLED")).status,"ads");
+  const done = await finish("PAUSED");
+  assert.equal(done.status,"done");
+  assert.equal(done.order.campaign.id,"12345");
+  assert.equal(api.campaign.mock.callCount(),0);
+  const wrong = await adsTask(id,{profileNo:"114"});
+  assert.equal(nextStep((await wrong.send("account",{profileNo:"114",detectedId:"8888888888"})).order),"account");
+});

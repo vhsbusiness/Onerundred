@@ -66,7 +66,9 @@ export async function getAds(userId: string, id: string): Promise<AdsView> {
 export async function createAds(userId: string, body: Input) {
   const boardId = await agentBoardId(userId);
   const order = makePlan(body);
-  const message = "Ordem preparada. Confira os textos e valide a conta.";
+  const message = order.profileNo
+    ? "Confira os textos e abra o perfil " + order.profileNo + " no AdsPower."
+    : "Ordem preparada. Confira os textos e valide a conta.";
   await prisma.$transaction(async (tx) => {
     const list = await tx.list.findFirstOrThrow({
       where: { boardId, board: agentOwner(userId), kind: "normal", priority: body.priority === 2 ? 2 : 1 },
@@ -81,7 +83,13 @@ export async function createAds(userId: string, body: Input) {
         position: (last._max.position ?? -1) + 1,
         priority: list.priority,
         scheduledFor: todayKey(),
-        title: "Google Ads · " + order.product + " · " + order.country,
+        title:
+          "Google Ads " +
+          (order.profileNo ? "· Perfil " + order.profileNo + " " : "") +
+          "· " +
+          order.product +
+          " · " +
+          order.country,
         agent: { create: { status: "ads", message, options: JSON.stringify(order), events: { create: { message } } } },
       },
     });
@@ -89,9 +97,78 @@ export async function createAds(userId: string, body: Input) {
   return getAds(userId, order.id);
 }
 
+function scriptReceipt(order: AdsOrder, step: "goals" | "campaign", raw: unknown) {
+  const invalid = () => new ApiError(400, "Cole a linha ONERUNDRED do registro de execução desta ordem e confira a conta.");
+  if (typeof raw !== "string" || raw.length > 1500 || !raw.trim().startsWith("ONERUNDRED:")) throw invalid();
+  let value: Record<string, unknown>;
+  try {
+    value = JSON.parse(raw.trim().slice("ONERUNDRED:".length));
+  } catch {
+    throw invalid();
+  }
+  if (!value || value.orderId !== order.id || value.action !== step || value.customerId !== order.customerId)
+    throw invalid();
+  function numeric(v: unknown) {
+    if (typeof v !== "string" || !/^[1-9]\d{0,18}$/.test(v)) throw invalid();
+    return v;
+  }
+  if (step === "goals") {
+    const purchase = numeric(value.purchase),
+      pageView = numeric(value.pageView);
+    if (purchase === pageView) throw invalid();
+    order.purchase = purchase;
+    order.pageView = pageView;
+  } else {
+    if (value.status !== "PAUSED") throw invalid();
+    const id = numeric(value.campaignId);
+    order.campaign = { id, url: "https://ads.google.com/aw/campaigns?campaignId=" + id };
+  }
+}
+
+export async function adsScript(userId: string, id: string, body: Input) {
+  const { order, status, version } = await getAds(userId, id);
+  const step = nextStep(order);
+  if (
+    version !== body.version ||
+    !order.profileNo ||
+    status !== "ads" ||
+    (step !== "campaign" && step !== "goals") ||
+    body.step !== step ||
+    body.customerId !== order.customerId ||
+    !/^\d{10}$/.test(order.customerId)
+  )
+    throw conflict();
+  requireYes(body.confirmed);
+  let logo: string | undefined;
+  if (step === "campaign") {
+    requireYes(body.commercial);
+    if (!order.videoId || !order.page?.link || !order.purchase || !order.pageView || body.dailyBudget !== dailyBudget)
+      throw conflict();
+    const asset = await easePage(order, "get");
+    if (asset.page.link !== order.page.link) throw conflict();
+    await checkYouTube({ videoId: order.videoId, channelId: order.channelId });
+    logo = asset.logo;
+  }
+  const { buildAdsScript } = await import("./ads-script");
+  return { script: buildAdsScript(order, step, logo) };
+}
+
 async function perform(o: AdsOrder, step: AdsStep, body: Input, upload?: Upload) {
   switch (step) {
     case "account": {
+      if (o.profileNo) {
+        const id = body.detectedId;
+        if (
+          body.profileNo !== o.profileNo ||
+          typeof id !== "string" ||
+          !/^\d{10}$/.test(id) ||
+          (o.customerId && id !== o.customerId)
+        )
+          throw new ApiError(409, "Confira se o perfil abriu a conta correta.");
+        o.customerId = id;
+        o.account = "Perfil " + o.profileNo + " · " + id.replace(/^(\d{3})(\d{3})(\d{4})$/, "$1-$2-$3");
+        break;
+      }
       const account = await checkGoogleAccount(o.customerId);
       if (account.currency !== "BRL") throw new ApiError(409, "Esta ordem exige uma conta em reais.");
       o.account = account.name;
@@ -155,6 +232,10 @@ async function perform(o: AdsOrder, step: AdsStep, body: Input, upload?: Upload)
     }
     case "goals": {
       requireYes(body.confirmed);
+      if (o.profileNo) {
+        scriptReceipt(o, step, body.receipt);
+        break;
+      }
       const goals = await ensureGoogleGoals(o.customerId);
       o.purchase = goals.purchase;
       o.pageView = goals.pageView;
@@ -169,6 +250,10 @@ async function perform(o: AdsOrder, step: AdsStep, body: Input, upload?: Upload)
       requireYes(body.confirmed);
       requireYes(body.commercial);
       if (body.dailyBudget !== dailyBudget || !o.videoId || !o.page?.link || !o.purchase || !o.pageView) throw conflict();
+      if (o.profileNo) {
+        scriptReceipt(o, step, body.receipt);
+        break;
+      }
       const { page, logo } = await easePage(o, "get");
       if (page.link !== o.page.link) throw new ApiError(409, "Confira a publicação e o domínio no Easefy.");
       await checkYouTube({ videoId: o.videoId, channelId: o.channelId });

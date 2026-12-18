@@ -57,12 +57,15 @@ const languages: Record<string, [string, string]> = {
   IT: ["Scopri", "Scopri i dettagli di"],
 };
 export function makePlan(body: Input): AdsOrder {
-  const customerId = shortText(body.customerId, "ID da conta", 14).replace(/[- ]/g, "");
+  const profileNo = body.profileNo === undefined ? undefined : shortText(body.profileNo, "perfil do AdsPower", 10);
+  if (profileNo && !/^[1-9]\d{0,9}$/.test(profileNo)) throw new ApiError(400, "Informe o número do perfil do AdsPower.");
+  const customerId = profileNo && !body.customerId ? "" : shortText(body.customerId, "ID da conta", 14).replace(/[- ]/g, "");
   const product = field(body.product, "produto", 80);
   const business = field(body.business, "marca", 25);
   const country = field(body.country, "país", 2).toUpperCase();
   const domain = field(body.domain, "subdomínio", 253).toLowerCase();
-  if (!/^\d{10}$/.test(customerId)) throw new ApiError(400, "O ID da conta Google Ads tem 10 dígitos.");
+  if ((!profileNo || customerId) && !/^\d{10}$/.test(customerId))
+    throw new ApiError(400, "O ID da conta Google Ads tem 10 dígitos.");
   if (!/^[A-Z]{2}$/.test(country) || !new Intl.DisplayNames(["pt"], { type: "region", fallback: "none" }).of(country))
     throw new ApiError(400, "Informe um país válido com duas letras.");
   if (!validDomain(domain)) throw new ApiError(400, "Informe um subdomínio completo, como guia.minhaloja.com.br.");
@@ -76,6 +79,7 @@ export function makePlan(body: Input): AdsOrder {
           .trimEnd() + "…";
   return {
     id: "ads-" + randomUUID(),
+    profileNo,
     customerId,
     product,
     business,

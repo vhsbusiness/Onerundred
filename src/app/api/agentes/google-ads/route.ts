@@ -1,5 +1,5 @@
 import { ApiError, json, readBody, withAdmin } from "@/lib/api";
-import { adsConfig, advanceAds, createAds, getAds } from "@/lib/ads-jobs";
+import { adsConfig, adsScript, advanceAds, createAds, getAds } from "@/lib/ads-jobs";
 import { shortText } from "@/lib/organizer-input";
 
 export const GET = withAdmin(async (user, req: Request) => {
@@ -44,6 +44,10 @@ export const POST = withAdmin(async (user, req: Request) => {
     );
   }
   const body = await readBody(req, 12 * 1024);
-  if (body.action === "create") return json(await createAds(user.id, body), { status: 201 });
+  if (body.action === "create") {
+    shortText(body.profileNo, "perfil do AdsPower", 10);
+    return json(await createAds(user.id, body), { status: 201 });
+  }
+  if (body.action === "script") return json(await adsScript(user.id, shortText(body.cardId, "ordem"), body));
   return json(await advanceAds(user.id, shortText(body.cardId, "ordem"), body));
 });
