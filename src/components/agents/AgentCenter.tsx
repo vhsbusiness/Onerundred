@@ -6,6 +6,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Modal } from "@/components/ui/Modal";
 import { AGENT_LABEL, type AgentOverview } from "@/lib/agent-types";
 import { http } from "@/lib/client";
+import { adsCard } from "@/lib/ads-types";
+import { AdsModal } from "./AdsModal";
 import AgentOrbit from "./AgentOrbit";
 import "./AgentCenter.css";
 
@@ -19,6 +21,8 @@ export default function AgentCenter({ initial, viewerId }: { initial: AgentOverv
   const [data, setData] = useState(initial);
   const [offline, setOffline] = useState(false);
   const [pulse, setPulse] = useState(0);
+  const [adsPulse, setAdsPulse] = useState(0);
+  const [adsOpen, setAdsOpen] = useState(false);
   const [checking, setChecking] = useState(false);
   const [board, setBoard] = useState<{ cardId?: string; initialColors: boolean } | null>(null);
   const [tab, setTab] = useState<Panel>("tasks");
@@ -33,7 +37,9 @@ export default function AgentCenter({ initial, viewerId }: { initial: AgentOverv
       if (request !== sequence.current) return;
       const count = next.events.findIndex((event) => event.id === last.current);
       const updates = next.events.length && count !== 0 ? (count > 0 ? count : next.events.length) : 0;
-      if (updates || manual) setPulse((n) => n + (updates || 1));
+      const forAds = next.events.slice(0,updates).filter(e => adsCard(e.cardId)).length;
+      if (forAds) setAdsPulse(n => n + forAds);
+      if (updates > forAds || manual) setPulse(n => n + (updates-forAds || 1));
       last.current = next.events[0]?.id;
       setData(next);
       setOffline(false);
@@ -70,9 +76,12 @@ export default function AgentCenter({ initial, viewerId }: { initial: AgentOverv
     data.tasks.some((c) => c.status === k),
   );
   const state = offline ? "Sem conexão" : summary ? AGENT_LABEL[summary] : "Em espera";
+  const adsState = data.tasks.some(t => t.status === "adsBusy") ? AGENT_LABEL.adsBusy :
+    data.tasks.some(t => t.status === "ads") && !summary ? "Google Ads · Sua vez" : state;
   const pending = data.tasks.filter((t) => t.status !== "done");
   const colors = tab === "colors";
-  const tasks = colors ? data.tasks.filter((t) => t.status === "draft" || t.status === "error") : data.tasks;
+  const tasks = data.tasks.filter(t => !adsCard(t.id) && (!colors || t.status === "draft" || t.status === "error"));
+  const campaigns = data.tasks.filter(t => adsCard(t.id));
   const latest = data.events[0];
   return (
     <section className="agent-center-center">
@@ -84,17 +93,18 @@ export default function AgentCenter({ initial, viewerId }: { initial: AgentOverv
         </button>
       </header>
       <div className="agent-center-scene">
-        <AgentOrbit pulse={pulse} status={state} onSelect={() => show("tasks")} onSelectColors={() => show("colors")} />
+        <AgentOrbit pulse={pulse} adsPulse={adsPulse} status={state} onSelect={() => show("tasks")} onSelectColors={() => show("colors")}
+          onSelectAds={() => setAdsOpen(true)} />
         <button
           type="button"
           className="agent-center-query"
           onClick={() => void refresh(true)}
           disabled={checking}
           title="Consultar fila do agente"
-          aria-label={"Consultar fila do agente. " + state}
+          aria-label={"Consultar fila do agente. " + (offline ? state : adsState)}
         >
           <Activity size={15} />
-          {checking ? "Consultando…" : state}
+          {checking ? "Consultando…" : offline ? state : adsState}
         </button>
       </div>
       <footer className="agent-center-strip">
@@ -109,7 +119,7 @@ export default function AgentCenter({ initial, viewerId }: { initial: AgentOverv
           </span>
           <ChevronRight className="shrink-0" size={16} />
         </button>
-        <button className="agent-center-activity" onClick={() => show("tasks")}>
+        <button className="agent-center-activity" onClick={() => openBoard()}>
           <LayoutList size={17} />
           {pending.length === 1 ? "1 pendente" : pending.length + " pendentes"}
         </button>
@@ -195,6 +205,8 @@ export default function AgentCenter({ initial, viewerId }: { initial: AgentOverv
           </button>
         </div>
       </dialog>
+      {adsOpen && <AdsModal campaigns={campaigns} onChanged={refresh}
+        onClose={() => {setAdsOpen(false); void refresh();}} />}
       {board && (
         <Modal
           open

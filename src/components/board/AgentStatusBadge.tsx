@@ -2,6 +2,8 @@ import { Bot, Check, CircleAlert, ClipboardCheck, Clock, Images, UserRound } fro
 import { AGENT_LABEL, type AgentStatus } from "@/lib/agent-types";
 
 const badges = {
+  ads: { tone: "pill-blue", icon: Bot },
+  adsBusy: { tone: "pill-blue", icon: Clock },
   draft: { tone: "", icon: Bot },
   queued: { tone: "pill-blue", icon: Clock },
   waiting: { tone: "pill-orange", icon: UserRound },

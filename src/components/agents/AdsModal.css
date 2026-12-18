@@ -1,0 +1,92 @@
+.ads-panel {
+  max-width: 850px;
+  overflow-wrap: anywhere;
+}
+.ads-panel fieldset {
+  min-inline-size: 0;
+}
+.ads-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(230px, 32%);
+  gap: 22px;
+  align-items: start;
+}
+.ads-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.ads-panel label {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  font-size: 14px;
+}
+.ads-panel .input {
+  width: 100%;
+  min-width: 0;
+  min-height: 42px;
+  font-size: 14px;
+}
+.ads-panel .input:read-only:not(select) {
+  color: var(--color-ink-2);
+}
+.ads-panel h3 {
+  font-size: 14px;
+  font-weight: 600;
+}
+.ads-panel label.ads-check {
+  display: flex;
+  gap: 9px;
+  align-items: flex-start;
+}
+.ads-check input {
+  margin-top: 4px;
+}
+.ads-summary,
+.ads-box {
+  background: var(--color-surface);
+  padding: 14px;
+  border-radius: 16px;
+  border: 1px solid var(--color-line);
+  font-size: 14px;
+}
+.ads-box {
+  display: grid;
+  gap: 12px;
+}
+.ads-connection,
+.ads-summary {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 12px;
+  justify-content: space-between;
+  text-align: left;
+}
+.ads-connection span {
+  font-size: 12px;
+}
+.ads-summary:hover {
+  border-color: var(--color-blue);
+}
+@media (max-width: 730px) {
+  .ads-columns {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+  .ads-panel .input {
+    font-size: 16px;
+  }
+}
+@media (max-width: 480px) {
+  .ads-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ads-panel {
+    padding: 16px;
+  }
+  .ads-summary {
+    flex-wrap: wrap;
+  }
+}

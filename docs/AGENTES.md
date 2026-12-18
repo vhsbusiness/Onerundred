@@ -35,3 +35,31 @@ Confira as miniaturas e use as setas ou os seletores da copy para ajustar. **Rec
 - A fila consulta trabalhos persistidos a cada 10 segundos enquanto o processo Node está ativo. O envio explícito também aciona uma passagem da fila após a resposta HTTP. `DISABLE_AGENT_SCHEDULER=1` desliga a verificação periódica. Para garantir retomadas, mantenha o processo ativo. A prioridade principal vem antes da secundária em cada consulta.
 - Se o resultado de um envio for incerto, confira os rascunhos no Easefy. Registre o link de revisão se já existir. Libere um novo envio somente se confirmar que não houve criação. Não há repetição automática de requisições ambíguas.
 - `npm run test:agents` usa banco SQLite temporário, com fetch simulado e dados fictícios. Não exige conta externa. Execute com o cliente Prisma gerado para SQLite.
+
+## Google Ads
+
+Em **Agentes**, abra **Google Ads** ou **Abrir quadro → Nova ordem de Google Ads**. O acesso é exclusivo de administradores. Uma ordem reúne uma conta de anunciante em reais, produto, marca, país, subdomínio, modelo do Easefy e canal do YouTube. Os dados variam por ordem. O formulário aceita o ID do canal ou o endereço com `/channel/`. É possível criar a ordem antes de conectar os serviços.
+
+Ao salvar, o Onerundred sugere títulos e descrição por modelos de texto locais. Confira o idioma, a marca e a correspondência entre o produto, o modelo da página e o criativo antes de autorizar qualquer criação. Selecione um ramo de mapa privado para que o agente registre cada etapa concluída, com links e autoria. Se o ramo for removido, bloqueado ou compartilhado, a gravação no mapa para.
+
+### Conexões de servidor
+
+Use variáveis protegidas no servidor. Cada conexão externa é comum aos administradores desta instalação. Configure somente contas próprias ou gerenciadas com autorização. Nunca coloque senhas, segredos, tokens ou dados de pagamento em uma ordem, anexo ou log. O painel mostra presença de configuração. O acesso efetivo é validado durante a execução.
+
+| Integração | Configuração e validação |
+| --- | --- |
+| [Google Ads](https://developers.google.com/google-ads/api/rest/auth) | Configure `GOOGLE_ADS_DEVELOPER_TOKEN`, `GOOGLE_ADS_CLIENT_ID`, `GOOGLE_ADS_CLIENT_SECRET`, `GOOGLE_ADS_REFRESH_TOKEN` com escopo adwords e `GOOGLE_ADS_CUSTOMER_IDS` com os IDs autorizados separados por vírgulas. Se houver conta gerente, use `GOOGLE_ADS_LOGIN_CUSTOMER_ID`. Valide a conta em modo de leitura antes de autorizar as ações. |
+| Easefy | Mantenha `EASEFY_URL`. Configure `EASEFY_AQUECIMENTO_API_KEY` com a chave de serviço exclusiva de páginas. No Easefy, siga o procedimento de registro e revogação no README. A primeira prova de conexão é a lista de modelos. |
+| [GoDaddy](https://developer.godaddy.com/en/docs/api-users/domains/manage/dns) | Ative o acesso à API de DNS da sua zona com `GODADDY_PAT` ou `GODADDY_API_KEY` e `GODADDY_API_SECRET`. Confira o nome e o alvo do CNAME antes de aceitar. O agente rejeita conflitos detectados. A leitura e a criação são chamadas separadas. |
+| [YouTube](https://developers.google.com/youtube/v3/docs/videos/insert) | Crie o canal, configure o OAuth do proprietário com youtube.readonly e youtube.upload em `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_REFRESH_TOKEN`. O canal informado deve ser o autorizado. O YouTube pode restringir vídeos de projetos sem auditoria a privados. |
+| [Google Cloud opcional](https://docs.cloud.google.com/gemini/platform/models/video/generate-videos-from-text) | Use um projeto com faturamento e acesso ao modelo Gemini Omni 1.2 Flash. Defina `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_CLIENT_EMAIL` e `GOOGLE_CLOUD_PRIVATE_KEY` de conta de serviço dedicada com permissões mínimas de geração. Deixar sem preencher desativa a opção paga. |
+
+### Execução e custos
+
+1. A página é criada em rascunho somente após a confirmação da geração paga da foto no Easefy. O mesmo identificador de pedido acompanha as tentativas. Confira o conteúdo no editor antes de publicar.
+2. Autorize o CNAME e a publicação em etapas separadas. A fila aguarda DNS e certificado. Reconfere o resultado aproximadamente a cada 30 segundos, por até 40 consultas. O servidor precisa estar ativo.
+3. Para aproveitar o saldo do Flow, copie o prompt, gere o vídeo no navegador e informe o link no YouTube ou anexe o MP4 ou WebM de até 24 MiB. Se optar pelo Cloud, confirme a geração e o envio como não listado. Não há nova tentativa de geração automática. O arquivo passa pela memória do servidor. Uma falha no envio pode ocorrer após a cobrança. Confira o consumo e o canal antes de repetir. A duração é verificada pelo YouTube após o processamento.
+4. Confira as ações de compra e de visualização. As ações compatíveis são reutilizadas. Em caso de ambiguidade ou de risco para campanhas em execução, revise a conta no Google Ads. Instale e teste as tags no site, confirme a identidade e faça o cadastro de pagamento diretamente no Google. O agente recebe apenas a sua confirmação.
+5. Revise o país, as metas padrão, a URL, o vídeo e a declaração de conteúdo comercial. A campanha Demand Gen para YouTube é criada pausada com orçamento médio de R$ 30 por dia. Se o mínimo permitido exceder o valor, a operação para. O cartão guarda o link e só é concluído após confirmação da campanha pausada. Ativação manual no Google Ads. O agente não produz visitas ou conversões artificiais.
+
+O fluxo usa o servidor do Onerundred e não controla perfis do AdsPower ou o computador do administrador. Para testar sem custos, execute `npm run test:agents` com o cliente SQLite. O teste simula as integrações, incluindo a autorização do vídeo e a retomada depois de uma falha.

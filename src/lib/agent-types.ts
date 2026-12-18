@@ -1,6 +1,6 @@
 import type { BoardListsDTO } from "./types";
 
-export type AgentStatus = "draft" | "queued" | "waiting" | "running" | "review" | "generating" | "attention" | "done" | "error" | "uncertain";
+export type AgentStatus = "ads" | "adsBusy" | "draft" | "queued" | "waiting" | "running" | "review" | "generating" | "attention" | "done" | "error" | "uncertain";
 export type OfferCandidate = { id: string; title: string; country: string; version: string; createdAt: string };
 export type ReusedOffer = { source: "local" | "easefy"; id: string; title: string };
 export type ColorPlan = { order: string[]; avatar: string; detail: string };
@@ -54,6 +54,8 @@ export type AgentOverview = {
 };
 
 export const AGENT_LABEL: Record<AgentStatus, string> = {
+  ads: "Google Ads",
+  adsBusy: "Processando no servidor",
   draft: "Rascunho",
   queued: "Na fila",
   waiting: "Sua vez",

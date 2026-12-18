@@ -33,6 +33,8 @@ import { MindMap } from "./MindMap";
 import { CardBody } from "./CardItem";
 import { CardModal } from "./CardModal";
 import { AgentCardModal } from "./AgentCardModal";
+import { AdsModal } from "@/components/agents/AdsModal";
+import { adsCard } from "@/lib/ads-types";
 import { ImportModal } from "./ImportModal";
 import { CardContextMenu, type ContextMenuState } from "./CardContextMenu";
 import { ShareModal } from "./ShareModal";
@@ -50,6 +52,7 @@ export function BoardView({ viewerId, boardId, initialBoard, initialCardId = nul
   const [activeId, setActiveId] = useState<UniqueIdentifier | null>(null);
   // O servidor e o navegador abrem a mesma tarefa já na primeira renderização.
   const [openCardId, setOpenCardId] = useState<string | null>(initialCardId);
+  const [newAds, setNewAds] = useState(false);
   const [focusColors, setFocusColors] = useState(initialColors);
   const [addingList, setAddingList] = useState(false);
   const [importing, setImporting] = useState(false);
@@ -392,6 +395,10 @@ export function BoardView({ viewerId, boardId, initialBoard, initialCardId = nul
   const Frame = embedded ? Fragment : BoardFrame;
   return (
     <Frame>
+      {isAgents && <div className="mb-3 flex justify-end">
+        <button type="button" className="btn gap-2" onClick={() => setNewAds(true)}><Plus size={15}/> Nova ordem de Google Ads</button>
+      </div>}
+      {newAds && isAgents && <AdsModal onChanged={load} onClose={()=>setNewAds(false)} />}
       {error && <div role="alert" className="mb-3 flex flex-wrap items-center gap-2 text-sm text-red">
         <span>Não foi possível atualizar o quadro. {error}</span>
         <button className="btn btn-ghost" onClick={() => void load()}>Tentar novamente</button>
@@ -626,7 +633,9 @@ export function BoardView({ viewerId, boardId, initialBoard, initialCardId = nul
         onArchive={archiveCard}
       />
 
-      {openCard && (isAgents ? (
+      {openCard && (isAgents && adsCard(openCard.id) ? (
+        <AdsModal key={openCard.id} initialId={openCard.id} onClose={closeCard} onChanged={load} />
+      ) : isAgents ? (
         <AgentCardModal key={openCard.id} embedded={embedded} initialColors={focusColors && openCard.id === initialCardId}
           card={openCard} lists={board.lists} onClose={closeCard}
           onChanged={load} onArchive={() => archiveCard(openCard.id)} onCopy={() => copyCard(openCard.id)} />

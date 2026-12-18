@@ -1,0 +1,155 @@
+import { randomUUID } from "node:crypto";
+import { ApiError } from "./errors";
+import { shortText } from "./organizer-input";
+import { validDomain } from "./ads-page";
+import { type AdsOrder, type AdsStep, adsSteps } from "./ads-types";
+import { remember } from "./mind-undo";
+import type { Prisma } from "@/generated/prisma/client";
+
+type Tx = Prisma.TransactionClient;
+export type Input = Record<string, unknown>;
+export const privateMap = (userId: string) => ({
+  userId,
+  type: "mindmap",
+  members: { none: {} },
+  invites: { none: { status: "pending" } },
+});
+export function field(v: unknown, label: string, length: number) {
+  const s = shortText(v, label, length);
+  if (/[<>\p{Cc}]/u.test(s) || /(?:\d[ -]?){13,19}/.test(s))
+    throw new ApiError(400, "Revise " + label + ". Não inclua dados de cartão.");
+  return s;
+}
+export function channel(value: unknown) {
+  if (!value) return "";
+  const id = field(value, "canal", 120)
+    .replace(/^https:\/\/(?:www\.)?youtube\.com\/channel\//, "")
+    .replace(/\/$/, "");
+  if (!/^UC[\w-]{22}$/.test(id))
+    throw new ApiError(400, "Use o ID do canal que começa com UC ou o link /channel/ do YouTube.");
+  return id;
+}
+export function video(value: unknown) {
+  const id = shortText(value, "vídeo", 256);
+  if (/^[\w-]{11}$/.test(id)) return id;
+  if (URL.canParse(id)) {
+    const u = new URL(id);
+    const v =
+      u.hostname === "youtu.be"
+        ? u.pathname.slice(1)
+        : ["www.youtube.com", "youtube.com"].includes(u.hostname)
+          ? u.pathname === "/watch"
+            ? u.searchParams.get("v")
+            : u.pathname.startsWith("/shorts/")
+              ? u.pathname.slice(8)
+              : ""
+          : "";
+    if (u.protocol === "https:" && v && /^[\w-]{11}$/.test(v)) return v;
+  }
+  throw new ApiError(400, "Confira o link do vídeo no YouTube.");
+}
+const languages: Record<string, [string, string]> = {
+  BR: ["Conheça", "Veja os detalhes de"],
+  PT: ["Conheça", "Veja os detalhes de"],
+  DE: ["Entdecke", "Entdecke die Details von"],
+  FR: ["Découvrez", "Découvrez les détails de"],
+  ES: ["Descubre", "Descubre los detalles de"],
+  IT: ["Scopri", "Scopri i dettagli di"],
+};
+export function makePlan(body: Input): AdsOrder {
+  const customerId = shortText(body.customerId, "ID da conta", 14).replace(/[- ]/g, "");
+  const product = field(body.product, "produto", 80);
+  const business = field(body.business, "marca", 25);
+  const country = field(body.country, "país", 2).toUpperCase();
+  const domain = field(body.domain, "subdomínio", 253).toLowerCase();
+  if (!/^\d{10}$/.test(customerId)) throw new ApiError(400, "O ID da conta Google Ads tem 10 dígitos.");
+  if (!/^[A-Z]{2}$/.test(country) || !new Intl.DisplayNames(["pt"], { type: "region", fallback: "none" }).of(country))
+    throw new ApiError(400, "Informe um país válido com duas letras.");
+  if (!validDomain(domain)) throw new ApiError(400, "Informe um subdomínio completo, como guia.minhaloja.com.br.");
+  const [intro, details] = languages[country] ?? ["Discover", "Explore the details of"];
+  const cut = (value: string, n: number) =>
+    value.length <= n
+      ? value
+      : value
+          .slice(0, n - 1)
+          .replace(/\s+\S*$/, "")
+          .trimEnd() + "…";
+  return {
+    id: "ads-" + randomUUID(),
+    customerId,
+    product,
+    business,
+    country,
+    domain,
+    channelId: channel(body.channelId),
+    modelId: body.modelId ? field(body.modelId, "modelo", 128) : "",
+    branchId: body.branchId ? field(body.branchId, "ramo", 150) : "",
+    rootId: "",
+    title: cut(intro + " " + product, 40),
+    description: cut(details + " " + product + " · " + business, 90),
+    videoTitle: cut(product + " | " + business, 100),
+    complete: ["brief"],
+  };
+}
+
+// Não modifica ramos existentes nem restaura nós removidos pelo dono do mapa.
+export async function recordStep(tx: Tx, userId: string, order: AdsOrder, step: AdsStep) {
+  if (!order.branchId) return;
+  const where = { id: order.branchId, locked: false, drawing: "", board: privateMap(userId) };
+  const branch = await tx.mindNode.findFirst({ where });
+  const missing = () => {
+    if (step === "brief") throw new ApiError(409, "Escolha um ramo disponível em um mapa privado.");
+    order.mapIssue = true;
+  };
+  if (!branch) return missing();
+  const lock = await tx.board.updateMany({
+    where: { id: branch.boardId, ...privateMap(userId) },
+    data: { position: { increment: 0 } },
+  });
+  if (!lock.count || !(await tx.mindNode.findFirst({ where }))) return missing();
+  const boardId = branch.boardId;
+  const positions = await tx.mindNode.findMany({
+    where: { boardId },
+    select: { x: true, y: true, textHeight: true, imageHeight: true },
+  });
+  function place(x: number, y: number) {
+    const others = positions.filter((node) => Math.abs(node.x - x) < 385);
+    for (const row of others.sort((a, b) => a.y - b.y)) {
+      const gap = Math.max(100, (row.textHeight ?? row.imageHeight) / 2 + 60);
+      if (Math.abs(row.y - y) < gap) y = Math.ceil(row.y + gap);
+    }
+    return { x, y };
+  }
+  const root =
+    step === "brief"
+      ? await tx.mindNode.create({
+          data: {
+            boardId,
+            parentId: branch.id,
+            title: order.product + " · " + order.country + "\nAgente Google Ads",
+            color: "blue",
+            ...place(branch.x + 420, branch.y),
+          },
+        })
+      : await tx.mindNode.findFirst({ where: { id: order.rootId, boardId, parentId: branch.id, locked: false } });
+  if (!root) return missing();
+  order.rootId = root.id;
+  const node = await tx.mindNode.create({
+    data: {
+      boardId,
+      parentId: root.id,
+      title: "✓ " + adsSteps[step] + "\n" + (step === "billing" ? "Confirmado por você" : "Agente Google Ads"),
+      color: "green",
+      ...place(root.x + 420, root.y + Math.max(0, order.complete.length - 1) * 120),
+      link:
+        step === "publish"
+          ? order.page?.link
+          : step === "video"
+            ? "https://youtu.be/" + order.videoId
+            : step === "campaign"
+              ? order.campaign?.url
+              : "",
+    },
+  });
+  await remember(tx, boardId, userId, { kind: "create", nodes: step === "brief" ? [root, node] : [node] });
+}

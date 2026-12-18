@@ -46,6 +46,7 @@ function load(file) {
   new Function("exports", "require", "module", "__filename", "__dirname", code)(
     module.exports,
     (p) => {
+      if (p === "server-only") return {};
       if (p.startsWith("@/")) return load(path.join(root, "src", p.slice(2)));
       if (p.startsWith(".")) return load(path.resolve(path.dirname(file), p));
       return req(p);
@@ -570,4 +571,349 @@ test("sem material não há preparo e uma confirmação ambígua não repete a c
   } finally {
     generationFailure = false;
   }
+});
+
+// Google Ads. Exercita a fila, o mapa, as transações e as permissões reais em SQLite.
+// Só as dependências de rede retornam resultados simulados.
+const { adsConfig, createAds, getAds, advanceAds, refreshAds } = lib("ads-jobs");
+const { makePlan, video } = lib("ads-plan");
+const { nextStep, adsSteps } = lib("ads-types");
+const adsInput = {
+  customerId: "123-456-7890", product: "Polo", country: "br", business: "Exemplo",
+  domain: "oferta.exemplo.test", channelId: "UC" + "a".repeat(22), modelId: "modelo",
+};
+const adVideo = { videoId: "Abcd_1234-x", channelId: adsInput.channelId };
+const adPage = { id: "a".repeat(64), editor: "https://easefy.test/editor", prompt: "Roteiro",
+  zone: "exemplo.test", host: "oferta", target: "sites.exemplo.test" };
+const published = { ...adPage, link: "https://" + adsInput.domain + "/" };
+const campaign = { id: "1234", url: "https://ads.google.com/aw/campaigns?campaignId=1234" };
+const upload = { bytes: Buffer.from("video-simulado"), mimeType: "video/mp4" };
+const cname = { domain: adsInput.domain, target: adPage.target, confirmed: true };
+
+function mockAdsNetwork(t) {
+  const google = lib("ads-google"), page = lib("ads-page"), assets = lib("ads-assets");
+  return {
+    account: t.mock.method(google, "checkGoogleAccount", async () => ({ name: "Loja", currency: "BRL" })),
+    models: t.mock.method(page, "pageModels", async () => [{ id: adsInput.modelId, name: "Exemplo" }]),
+    page: t.mock.method(page, "easePage", async (_order, action) => ({ page: action === "create" ? adPage : published, logo: png })),
+    dns: t.mock.method(assets, "ensureCname", async () => ({})),
+    upload: t.mock.method(assets, "uploadVideo", async () => adVideo),
+    video: t.mock.method(assets, "checkYouTube", async () => ({ ...adVideo, duration: 10 })),
+    goals: t.mock.method(google, "ensureGoogleGoals", async () => ({ purchase: "compra", pageView: "visualizacao" })),
+    campaign: t.mock.method(google, "createPausedCampaign", async () => campaign),
+  };
+}
+
+async function adsBranch(owner) {
+  const map = await repo.createBoard(owner, "Marketing", "mindmap");
+  const root = (await repo.getBoard(map.id, owner)).mindNodes[0];
+  return prisma.mindNode.create({ data: { boardId: map.id, parentId: root.id, title: "Google Ads" } });
+}
+
+async function adsTask(owner, options = {}) {
+  const initial = await createAds(owner, { ...adsInput, ...options });
+  const id = initial.order.id;
+  const read = () => getAds(owner, id);
+  const send = async (action, args = {}, file) => advanceAds(owner, id, { action, version: (await read()).version, ...args }, file);
+  const poll = async () => {
+    await prisma.agentJob.update({ where: { cardId: id }, data: { updatedAt: new Date(Date.now() - 31_000) } });
+    await refreshAds();
+    return read();
+  };
+  return { initial, id, read, send, poll, card: () => repo.getCard(id, owner) };
+}
+
+test("Ads · valida o plano, protege os cartões por administrador e isola o operador de ofertas", async (t) => {
+  const api = mockAdsNetwork(t);
+  const { id, task, board } = await setup();
+  const other = await user(), basic = await user("user");
+  for (const invalid of [
+    { domain: "https://outro.test" }, { product: "1234 1234 1234 1234" }, { channelId: "outro" },
+    { country: "123" }, { customerId: "1234" }, { business: "<b>Marca</b>" },
+  ]) assert.throws(() => makePlan({ ...adsInput, ...invalid }), { status: 400 });
+  assert.equal(video("https://youtu.be/" + adVideo.videoId), adVideo.videoId);
+  assert.throws(() => video("https://outro.test/watch?v=" + adVideo.videoId), { status: 400 });
+  await assert.rejects(createAds(basic, adsInput), { status: 403 });
+  const ad = await adsTask(id, { priority: 2 });
+  assert.equal(ad.initial.status, "ads");
+  assert.deepEqual(ad.initial.order.complete, ["brief"]);
+  assert.equal(ad.initial.order.customerId, "1234567890");
+  assert.equal(ad.initial.order.country, "BR");
+  assert.match(ad.initial.order.title, /Conheça Polo/);
+  assert.equal((await ad.card()).listId, board.lists[1].id);
+  const offer = await task();
+  await assert.rejects(getAds(id, offer.cardId), { status: 404 });
+  await assert.rejects(advanceAds(id, offer.cardId, { action: "account" }), { status: 404 });
+  await assert.rejects(agentDetail(id, ad.id), { status: 404 });
+  await assert.rejects(editJob(id, ad.id, offer.run), { status: 404 });
+  await assert.rejects(findOffers(id, { cardId: ad.id, source: "local" }), { status: 409 });
+  await assert.rejects(repo.completeCard(id, ad.id), { status: 409 });
+  await assert.rejects(repo.addCardImage(id, ad.id, png), { status: 409 });
+  for (const stranger of [basic, other]) {
+    await assert.rejects(getAds(stranger, ad.id), { status: 404 });
+    await assert.rejects(advanceAds(stranger, ad.id, { action: "account", version: ad.initial.version }), { status: 404 });
+  }
+  await prisma.user.update({ where: { id }, data: { role: "user" } });
+  await assert.rejects(getAds(id, ad.id), { status: 404 });
+  await assert.rejects(createAds(id, adsInput), { status: 403 });
+  assert.equal(api.account.mock.callCount(), 0);
+});
+
+test("Ads · escreve apenas em ramos privados e respeita convites e remoções posteriores", async (t) => {
+  mockAdsNetwork(t);
+  const { id } = await setup();
+  const other = await user();
+  const branch = await adsBranch(id);
+  const foreign = await adsBranch(other);
+  const shared = await adsBranch(id);
+  await inviteToBoard(id, shared.boardId, other);
+  const config = await adsConfig(id);
+  assert.ok(config.branches.some(b => b.id === branch.id));
+  for (const node of [foreign, shared]) {
+    assert.ok(!config.branches.some(b => b.id === node.id));
+    await assert.rejects(adsTask(id, { branchId: node.id }), { status: 409 });
+    assert.equal(await prisma.mindNode.count({ where: { parentId: node.id } }), 0);
+  }
+  const first = await adsTask(id, { branchId: branch.id });
+  await inviteToBoard(id, branch.boardId, other);
+  assert.equal((await first.send("account")).order.mapIssue, true);
+  assert.equal(await prisma.mindNode.count({ where: { parentId: first.initial.order.rootId } }), 1);
+  const secondBranch = await adsBranch(id);
+  const second = await adsTask(id, { branchId: secondBranch.id });
+  await prisma.mindNode.delete({ where: { id: second.initial.order.rootId } });
+  assert.equal((await second.send("account")).order.mapIssue, true);
+  assert.equal(await prisma.mindNode.count({ where: { parentId: secondBranch.id } }), 0);
+});
+
+test("Ads · trava persistente protege de concorrência, versões antigas e retomadas indevidas", async (t) => {
+  const api = mockAdsNetwork(t);
+  const { id } = await setup();
+  const ad = await adsTask(id);
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  api.account.mock.mockImplementationOnce(async () => {
+    entered.resolve();
+    await release.promise;
+    return { currency: "BRL", name: "Loja" };
+  });
+  const running = ad.send("account");
+  await entered.promise;
+  try {
+    const busy = await ad.read();
+    assert.equal(busy.status, "adsBusy");
+    await assert.rejects(ad.send("account"), { status: 409 });
+    await assert.rejects(repo.deleteCard(ad.id, id), { status: 409 });
+    await refreshAds();
+    assert.deepEqual(await ad.read(), busy);
+  } finally { release.resolve(); }
+  const done = await running;
+  assert.notEqual(done.version, ad.initial.version);
+  assert.equal(api.account.mock.callCount(), 1);
+  await assert.rejects(ad.send("page", { version: ad.initial.version, confirmCost: true }), { status: 409 });
+  await assert.rejects(ad.send("account"), { status: 409 });
+  await assert.rejects(ad.send("billing", { paymentReady: true, tagsReady: true }), { status: 409 });
+  await prisma.agentJob.update({ where: { cardId: ad.id }, data: { status: "adsBusy", updatedAt: new Date(Date.now() - 660_000) } });
+  await refreshAds();
+  const recovered = await ad.read();
+  assert.equal(recovered.status, "ads");
+  assert.match(recovered.message, /interrompida/);
+  assert.equal(nextStep(recovered.order), "page");
+  assert.equal(api.page.mock.callCount(), 0);
+});
+
+test("Ads · fila completa só conclui após pagamento, tags e campanha pausada, com cada etapa no mapa uma vez", async (t) => {
+  const api = mockAdsNetwork(t);
+  const { id, board } = await setup();
+  const branch = await adsBranch(id);
+  const ad = await adsTask(id, { branchId: branch.id });
+  const steps = () => prisma.mindNode.findMany({ where: { parentId: ad.initial.order.rootId }, orderBy: { y: "asc" } });
+  const open = async expected => {
+    const current = await ad.read();
+    assert.equal(current.status, "ads");
+    assert.equal(nextStep(current.order), expected);
+    const card = await ad.card();
+    assert.equal(card.completedAt, null);
+    assert.equal(card.listId, board.lists[0].id);
+    assert.equal((await steps()).length, current.order.complete.length);
+  };
+
+  const texts = { title: "Nova polo", description: "Detalhes da polo", videoTitle: "Conheça a coleção" };
+  await ad.send("edit", texts);
+  await open("account");
+  api.account.mock.mockImplementationOnce(async () => ({ currency: "USD", name: "Outra" }));
+  assert.match((await ad.send("account")).message, /reais/);
+  await open("account");
+  await ad.send("account");
+  await open("page");
+  await ad.send("page", { confirmCost: "true" });
+  await ad.send("page", { confirmCost: true, modelId: "outra" });
+  assert.equal(api.page.mock.callCount(), 0);
+  const requested = { version: (await ad.read()).version, confirmCost: true };
+  const attempts = await Promise.allSettled([ad.send("page", requested), ad.send("page", requested)]);
+  assert.equal(attempts.filter(r => r.status === "fulfilled").length, 1);
+  assert.equal(attempts.find(r => r.status === "rejected").reason.status, 409);
+  assert.equal(api.page.mock.callCount(), 1);
+  assert.equal(api.page.mock.calls[0].arguments[1], "create");
+  await open("dns");
+  assert.equal((await ad.send("edit", { ...texts, title: "Troca" })).order.title, texts.title);
+  await ad.send("dns", { ...cname, confirmed: false });
+  await ad.send("dns", { ...cname, target: "outro.test" });
+  assert.equal(api.dns.mock.callCount(), 0);
+  await ad.send("dns", cname);
+  assert.deepEqual(api.dns.mock.calls[0].arguments[0], { domain: adPage.zone, host: adsInput.domain, target: adPage.target });
+  await open("publish");
+  await ad.send("publish", { domain: adsInput.domain });
+  assert.equal(api.page.mock.callCount(), 1);
+  api.page.mock.mockImplementationOnce(async () => ({ page: { ...adPage, pending: "DNS" }, logo: png }));
+  const waiting = await ad.send("publish", { domain: adsInput.domain, confirmed: true });
+  assert.equal(waiting.order.poll, "publish");
+  await refreshAds();
+  assert.equal(api.page.mock.callCount(), 2);
+  await open("publish");
+  api.page.mock.mockImplementationOnce(async () => ({ page: { ...adPage, pending: "SSL" }, logo: png }));
+  const pending = await ad.poll();
+  assert.equal(pending.order.polls, 1);
+  assert.match(pending.message, /SSL/);
+  await open("publish");
+  assert.equal((await ad.poll()).order.page.link, published.link);
+  assert.deepEqual(api.page.mock.calls.map(c => c.arguments[1]), ["create", "publish", "publish", "publish"]);
+  assert.equal(api.dns.mock.callCount(), 1);
+  await open("video");
+  await ad.send("video", {}, upload);
+  assert.equal(api.upload.mock.callCount(), 0);
+  const videoStatus = await ad.send("video", { confirmed: true }, upload);
+  assert.equal(videoStatus.order.poll, "video");
+  assert.equal(api.upload.mock.calls[0].arguments[0].title, texts.videoTitle);
+  api.video.mock.mockImplementationOnce(async () => { throw new Error("aguarde processamento"); });
+  assert.equal((await ad.poll()).order.poll, "video");
+  assert.equal((await ad.poll()).order.poll, undefined);
+  assert.equal(api.upload.mock.callCount(), 1);
+  await open("goals");
+  await ad.send("goals");
+  assert.equal(api.goals.mock.callCount(), 0);
+  const withGoals = await ad.send("goals", { confirmed: true });
+  assert.equal(withGoals.order.purchase, "compra");
+  assert.equal(withGoals.order.pageView, "visualizacao");
+  await open("billing");
+  for (const confirmation of [{}, { paymentReady: true }, { tagsReady: true }, { paymentReady: "true", tagsReady: true }]) {
+    await ad.send("billing", confirmation);
+    await open("billing");
+  }
+  await ad.send("billing", { paymentReady: true, tagsReady: true });
+  await open("campaign");
+  const consent = { dailyBudget: 30, confirmed: true, commercial: true };
+  for (const wrong of [{ confirmed: false }, { commercial: false }, { dailyBudget: 40 }])
+    await ad.send("campaign", { ...consent, ...wrong });
+  assert.equal(api.campaign.mock.callCount(), 0);
+  api.campaign.mock.mockImplementationOnce(async () => { throw new Error("segredo-do-provedor"); });
+  const failed = await ad.send("campaign", consent);
+  assert.doesNotMatch(failed.message, /segredo-do-provedor/);
+  await ad.poll();
+  await open("campaign");
+  assert.equal(api.campaign.mock.callCount(), 1);
+  const final = await ad.send("campaign", consent);
+  assert.equal(final.status, "done");
+  assert.match(final.message, /pausada/);
+  assert.deepEqual(final.order.complete, Object.keys(adsSteps));
+  assert.deepEqual(final.order.campaign, campaign);
+  assert.equal((await ad.card()).listId, board.lists[2].id);
+  assert.ok((await ad.card()).completedAt);
+  assert.deepEqual(api.campaign.mock.calls[1].arguments[0], {
+    customerId: "1234567890", product: adsInput.product, business: adsInput.business, country: "BR",
+    url: published.link, logoUrl: png, videoId: adVideo.videoId, title: texts.title, description: texts.description,
+    orderId: ad.id, dailyBudget: 30,
+  });
+  const nodes = await steps();
+  assert.deepEqual(nodes.map(n => n.title.split("\n")[0]), Object.values(adsSteps).map(s => "✓ " + s));
+  assert.deepEqual(nodes.filter(n => n.link).map(n => n.link), [published.link, "https://youtu.be/" + adVideo.videoId, campaign.url]);
+  await assert.rejects(ad.send("campaign", consent), { status: 409 });
+  await refreshAds();
+  assert.equal(api.campaign.mock.callCount(), 2);
+  assert.equal(api.goals.mock.callCount(), 1);
+});
+
+test("Ads · upload com resposta incerta requer conferência manual e não é repetido pela fila", async (t) => {
+  const api = mockAdsNetwork(t);
+  const { id } = await setup();
+  const ad = await adsTask(id);
+  await ad.send("account");
+  await ad.send("page", { confirmCost: true });
+  await ad.send("dns", cname);
+  await ad.send("publish", { domain: adsInput.domain, confirmed: true });
+  api.upload.mock.mockImplementationOnce(async () => { throw Error("timeout externo"); });
+  const pending = await ad.send("video", { confirmed: true }, upload);
+  assert.equal(pending.order.uploadPending, true);
+  await ad.poll();
+  await ad.send("video", { confirmed: true }, upload);
+  assert.equal(api.upload.mock.callCount(), 1);
+  const linked = await ad.send("video", { videoId: "https://youtu.be/" + adVideo.videoId });
+  assert.equal(nextStep(linked.order), "goals");
+  assert.equal(linked.order.uploadPending, false);
+  assert.deepEqual(api.video.mock.calls[0].arguments[0], adVideo);
+  assert.equal(api.upload.mock.callCount(), 1);
+  assert.equal(api.goals.mock.callCount(), 0);
+});
+
+test("Ads · vídeo na nuvem confere o canal e exige confirmação de custo, sem repetição automática", async t => {
+  const api = mockAdsNetwork(t);
+  const { id } = await setup();
+  const ad = await adsTask(id);
+  const owner = t.mock.method(lib("ads-assets"), "checkUploadChannel", async () => {});
+  const cloud = t.mock.method(lib("ads-cloud"), "generateVideo", async () => {
+    assert.equal((await ad.read()).order.uploadPending, true);
+    return upload;
+  });
+  await ad.send("account");
+  await ad.send("page", {confirmCost:true});
+  await ad.send("dns", cname);
+  await ad.send("publish", {domain:adsInput.domain,confirmed:true});
+  await ad.send("video", {cloud:true,confirmed:true});
+  await ad.send("video", {cloud:true,confirmCost:true});
+  assert.equal(cloud.mock.callCount(),0);
+  assert.equal(owner.mock.callCount(),0);
+  const view = await ad.send("video", {cloud:true,confirmed:true,confirmCost:true});
+  assert.deepEqual(owner.mock.calls[0].arguments,[adVideo.channelId]);
+  assert.deepEqual(cloud.mock.calls[0].arguments,[adPage.prompt]);
+  assert.equal(view.order.videoId,adVideo.videoId);
+  assert.equal(view.order.poll,"video");
+  await ad.poll();
+  assert.equal(nextStep((await ad.read()).order),"goals");
+  assert.equal(cloud.mock.callCount(),1);
+  assert.equal(api.upload.mock.calls[0].arguments[0].synthetic,true);
+  assert.equal(api.upload.mock.callCount(),1);
+});
+
+test("Ads · cliente de páginas valida o resultado, a credencial própria e a identidade do domínio", async t => {
+  const page = lib("ads-page");
+  const previous = process.env.EASEFY_AQUECIMENTO_API_KEY;
+  const url = process.env.EASEFY_URL;
+  t.after(() => {
+    if (url === undefined) delete process.env.EASEFY_URL; else process.env.EASEFY_URL = url;
+    if (previous === undefined) delete process.env.EASEFY_AQUECIMENTO_API_KEY; else process.env.EASEFY_AQUECIMENTO_API_KEY = previous;
+  });
+  process.env.EASEFY_URL = "https://easefy.test";
+  delete process.env.EASEFY_AQUECIMENTO_API_KEY;
+  assert.equal(page.pageConfigured(),false);
+  process.env.EASEFY_AQUECIMENTO_API_KEY = "efy_" + "q".repeat(43);
+  const response = {id:adPage.id, dominio:adsInput.domain, modeloId:adsInput.modelId,
+    zonaDNS:adPage.zone,cnameNome:adPage.host,cnameAlvo:adPage.target,promptVideo:adPage.prompt,
+    status:"RASCUNHO",dominioAtivo:false,link:null,logo:png};
+  const net = t.mock.method(global,"fetch",async (uri, options) => {
+    assert.equal(options.headers.Authorization,"Bearer " + process.env.EASEFY_AQUECIMENTO_API_KEY);
+    assert.equal(options.redirect,"error");
+    assert.equal(new URL(uri).origin,process.env.EASEFY_URL);
+    return Response.json(response);
+  });
+  const o = lib("ads-plan").makePlan(adsInput);
+  o.page = (await page.easePage(o,"create")).page;
+  assert.equal(JSON.parse(net.mock.calls[0].arguments[1].body).pedidoId,o.id.slice(4));
+  assert.equal(o.page.link,undefined);
+  response.pendencia = "DNS";
+  assert.equal((await page.easePage(o,"publish")).page.pending,"DNS");
+  Object.assign(response,{pendencia:null,dominioAtivo:true,status:"PUBLICADA",link:published.link});
+  assert.equal((await page.easePage(o,"get")).page.link,published.link);
+  response.cnameAlvo = "outro.exemplo.test";
+  await assert.rejects(page.easePage(o,"get"));
+  response.cnameAlvo = adPage.target;
+  response.dominio = "outro.exemplo.test";
+  await assert.rejects(page.easePage(o,"get"));
 });

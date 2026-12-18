@@ -12,7 +12,7 @@
     "db:migrate": "prisma migrate dev",
     "db:pg-migration": "node scripts/pg-migration.mjs",
     "db:studio": "prisma studio",
-    "test:agents": "node --test scripts/test-agent-*.cjs",
+    "test:agents": "node --test scripts/test-agent-*.cjs scripts/test-ads-*.cjs",
     "test:mind": "node --test scripts/test-mind-map.cjs",
     "test:recurring": "node --test scripts/test-recurring-work.cjs",
     "test:security": "node --test scripts/test-security.cjs",

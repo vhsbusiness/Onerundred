@@ -2,6 +2,7 @@ import type { Prisma } from "@/generated/prisma/client";
 import { prisma } from "./db";
 import { ApiError } from "./errors";
 import { agentBoardId, agentOwner } from "./agent-board";
+import { adsCard } from "./ads-types";
 import { easefyConfigured, parseOffer, validMaterial, verifiedReviewUrl } from "./agent-offer";
 import { syncOffer } from "./agent-generation";
 import { shortText } from "./organizer-input";
@@ -39,6 +40,7 @@ const destinations = async (userId: string) => {
 };
 
 export async function agentDetail(userId: string, id: string): Promise<AgentDetail> {
+  if (adsCard(id)) throw new ApiError(404, "Tarefa de oferta não encontrada.");
   const card = await prisma.card.findFirst({
     where: agentTask(userId, id),
     select: {
@@ -136,6 +138,7 @@ export function reviewOffer(offer: Offer, imageIds: string[], configured: boolea
 }
 
 export async function editJob(userId: string, cardId: string, body: Input) {
+  if (adsCard(cardId)) throw new ApiError(404, "Tarefa de oferta não encontrada.");
   const { action } = body;
   if (action === "sync" || action === "generate") {
     if (action === "generate" && (body.confirmed !== true || !validMaterial(body.material)))

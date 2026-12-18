@@ -1,6 +1,7 @@
 import { agentOwner } from "./agent-board";
 import { attachDraft, changeJob, personalBoard, reviewOffer } from "./agent-jobs";
 import { refreshOffers } from "./agent-generation";
+import { refreshAds } from "./ads-jobs";
 import { easefyConfigured, OfferInputError, OfferUncertainError, prepareOffer } from "./agent-offer";
 import { validColorPlan, type AgentDetail } from "./agent-types";
 import { prisma } from "./db";
@@ -179,6 +180,7 @@ export function startAgentWorker() {
   g.__agentTimer = setInterval(() => {
     void processAgentQueue().catch(() => console.error("Não foi possível consultar a fila de Agentes."));
     void refreshOffers().catch(() => console.error("Não foi possível atualizar o estado das ofertas."));
+    void refreshAds().catch(() => console.error("Não foi possível atualizar as campanhas."));
   }, 10_000);
   g.__agentTimer.unref();
 }

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useId, useRef, useSyncExternalStore } from "react";
-import { Palette, ShoppingBag, Sparkle } from "lucide-react";
+import { Megaphone, Palette, ShoppingBag, Sparkle } from "lucide-react";
 import { globeRenderer } from "./orbit-globe";
 import "./AgentOrbit.css";
 
@@ -12,7 +12,7 @@ function listenMotion(callback: () => void) {
   return () => query.removeEventListener("change", callback);
 }
 
-type Props = { pulse: number; status: string; onSelect: () => void; onSelectColors: () => void };
+type Props = { pulse: number; adsPulse: number; status: string; onSelect: () => void; onSelectColors: () => void; onSelectAds: () => void };
 
 function illuminate(beam: SVGGElement, reduced: boolean, count = 1) {
   return reduced
@@ -25,7 +25,7 @@ function illuminate(beam: SVGGElement, reduced: boolean, count = 1) {
     ], { duration: Math.max(650, Math.min(1300, 3000 / count)), iterations: count, easing: "ease-in-out" });
 }
 
-export default function AgentOrbit({ pulse, status, onSelect, onSelectColors }: Props) {
+export default function AgentOrbit({ pulse, adsPulse, status, onSelect, onSelectColors, onSelectAds }: Props) {
   const id = useId();
   const scene = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -35,6 +35,9 @@ export default function AgentOrbit({ pulse, status, onSelect, onSelectColors }: 
   const colors = useRef<HTMLButtonElement>(null);
   const colorLink = useRef<SVGPathElement>(null);
   const colorSignal = useRef<SVGGElement>(null);
+  const ads = useRef<HTMLButtonElement>(null);
+  const adsLink = useRef<SVGPathElement>(null);
+  const adsSignal = useRef<SVGGElement>(null);
   const angle = useRef(-0.73);
   const rotate = useRef<(radians: number) => void>(() => {});
   const moved = useRef(false);
@@ -45,7 +48,8 @@ export default function AgentOrbit({ pulse, status, onSelect, onSelectColors }: 
     const root = scene.current!, sphere = canvas.current!;
     const nodes = [
       { button: agent.current!, path: link.current!, offset: 0 },
-      { button: colors.current!, path: colorLink.current!, offset: Math.PI + 0.34 },
+      { button: colors.current!, path: colorLink.current!, offset: Math.PI * 4 / 3 },
+      { button: ads.current!, path: adsLink.current!, offset: Math.PI * 2 / 3 },
     ];
     let rx = 0, ry = 0, radius = 0, width = 0, height = 0;
     let renderGlobe: (angle: number) => void;
@@ -158,6 +162,12 @@ export default function AgentOrbit({ pulse, status, onSelect, onSelectColors }: 
     return () => animation.cancel();
   }, [pulse, paused]);
 
+  useEffect(() => {
+    if (!adsPulse) return;
+    const animation = illuminate(adsSignal.current!, paused);
+    return () => animation.cancel();
+  }, [adsPulse, paused]);
+
   return (
     <div className="agent-orbit-view" role="group" aria-label="Agentes em órbita" onKeyDown={e => {
       if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
@@ -175,6 +185,7 @@ export default function AgentOrbit({ pulse, status, onSelect, onSelectColors }: 
             </linearGradient>
             <path id={id + "-link"} ref={link} pathLength="1" />
             <path id={id + "-colors"} ref={colorLink} pathLength="1" />
+            <path id={id + "-ads"} ref={adsLink} pathLength="1" />
           </defs>
           <g stroke={`url(#${id}-ring)`} strokeLinecap="round" className="agent-orbit-rings">
             <ellipse style={{ rx: "calc(var(--rx) * 1.2)", ry: "calc(var(--ry) * 1.2)" }} strokeDasharray="0.1 7" strokeWidth="1.8" opacity=".55" />
@@ -184,6 +195,7 @@ export default function AgentOrbit({ pulse, status, onSelect, onSelectColors }: 
           {[
             { href: "#" + id + "-link", beam: signal, tone: "var(--orbit-ice)" },
             { href: "#" + id + "-colors", beam: colorSignal, tone: "var(--orbit-pink)" },
+            { href: "#" + id + "-ads", beam: adsSignal, tone: "var(--orbit-ice)" },
           ].map(({ href, beam, tone }) => (
             <g key={href} color={tone} stroke="currentColor">
               <use href={href} strokeWidth="1" opacity=".42" />
@@ -216,6 +228,16 @@ export default function AgentOrbit({ pulse, status, onSelect, onSelectColors }: 
           }}>
           <Palette aria-hidden="true" size="56%" strokeWidth={1.7} />
           <span>Subagente de cores</span>
+        </button>
+        <button type="button" ref={ads} className="agent-orbit-agent agent-orbit-ads"
+          aria-keyshortcuts="ArrowLeft ArrowRight" aria-haspopup="dialog"
+          onClick={e => {
+            if (e.detail && moved.current) return;
+            illuminate(adsSignal.current!, paused);
+            onSelectAds();
+          }}>
+          <Megaphone aria-hidden="true" size="51%" strokeWidth={1.7} />
+          <span>Google Ads</span>
         </button>
       </div>
     </div>
