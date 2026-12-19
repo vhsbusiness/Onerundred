@@ -3,14 +3,14 @@
 // Executada no documento pelo conector. Só devolve estados reconhecidos e IDs.
 // Nunca envia o texto da página, um trecho de código ou uma URL de sessão ao servidor.
 function goalScreen(op, data = {}) {
-  const fail = (code = "GOALS") => ({ error: code });
+  const fail = (code = "GOALS", reason) => ({ error: code, reason });
   const here = new URL(location.href);
   if (here.origin !== "https://ads.google.com" || !here.pathname.startsWith("/aw/")) return fail();
   const visible = el => el.getClientRects().length && !el.closest('[hidden],[aria-hidden="true"],[inert]') &&
     (!el.checkVisibility || el.checkVisibility({ visibilityProperty: true, opacityProperty: true }));
   const all = (selector, root = document) => [...root.querySelectorAll(selector)].filter(visible);
   const norm = s => (s || "").replace(/\s+/g, " ").trim();
-  const txt = el => norm(el?.innerText);
+  const txt = el => norm(el?.innerText || el?.textContent);
   const label = el => norm(el.getAttribute("aria-label") || el.getAttribute("title") || txt(el));
   const clean = s => norm(s).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
     .replace(/^(?:(?:add|expand_more|edit)\s+|\+\s*)/,"").replace(/\s*(?:expand_more|arrow_drop_down|expand_less)$/, "");
@@ -27,6 +27,14 @@ function goalScreen(op, data = {}) {
     if (!el || disabled(el)) return false;
     el.click();
     return true;
+  };
+  const navigateByLabel = (el, visual, value=true) => {
+    if (!el || disabled(el)) return false;
+    if (!data.visual) return click(el) && value;
+    el.scrollIntoView?.({block:"nearest",inline:"nearest",behavior:"instant"});
+    const r = el.getBoundingClientRect?.();
+    const anchor = r && r.width > 0 && r.height > 0 ? {x:r.left+r.width/2,y:r.top+r.height/2} : undefined;
+    return { visual, value, anchor };
   };
   const field = pattern => one(all('input:not([type="hidden"])', surface).filter(el =>
     [label(el), el.getAttribute("placeholder"), txt(el.closest("label"))].some(s => pattern.test(clean(s)))));
@@ -58,10 +66,48 @@ function goalScreen(op, data = {}) {
   const full = /\/conversions\/all\/?$/.test(here.pathname);
   const allActions = /^ver todas as acoes de conversao$/;
   const ready = () => summary && (match(create).length || match(allActions).length || (full && match(/^(?:add\s*)?nova conversao$/).length));
+  if (op === "screenState") {
+    if (all('[aria-busy="true"]').length) return "busy";
+    if (full) return "grid" + (match(/^(?:add\s*)?nova conversao$/).length ? "Ready" : "Loading");
+    if (summary) return "summary";
+    if (resource(here.href)) return heading(data.name) ? "detail" : "title";
+    if (here.pathname.includes("/setup")) return "setup";
+    return "other";
+  }
   if (op === "resource") return heading(data.name) && resource(here.href);
   if (op === "complete") {
-    if (heading("Resumo e próximas etapas")) return click(one(match(/^(?:concluir|concluido|finalizar)$/)));
-    return !!ready();
+    if (ready()) return true;
+    if (all('[aria-busy="true"]').length) return false;
+    const agreement = match(/^concordar\b/);
+    const boxes = unique(all('[role="checkbox"], material-checkbox, input[type="checkbox"]'));
+    const setupReceipt = /^\/aw\/conversions\/setup\/?$/.test(here.pathname);
+    if (!setupReceipt && heading("Resumo e próximas etapas") && !agreement.length && !boxes.length)
+      return click(one(match(/^(?:concluir|concluido)$/)));
+    if (!setupReceipt || !data.name) return false;
+    const parts = all('h1,h2,h3,h4,p,span,div,td,th,label,[role="heading"],[role="cell"],[role="gridcell"],[role="columnheader"]')
+      .map(el => clean(txt(el)));
+    if (!parts.includes(clean(data.name))) return false;
+    const finish = one(match(/^finalizar$/));
+    const offer = "ativar as conversoes otimizadas";
+    const box = one(boxes);
+    if (boxes.length) {
+      if (!box || disabled(box)) return false;
+      const direct = clean(label(box));
+      if (direct !== offer && (direct || clean(txt(box.parentNode)) !== offer)) return false;
+      if (checked(box)) {
+        // Somente a oferta nova, antes do aceite. Nunca altere uma preferência ativa.
+        const goal = data.kind === "purchase" ? "compra" : "visualizacao de pagina";
+        if (data.declined || finish || agreement.length !== 1 ||
+            !one(match(/^concordar e concluir$/)) || !one(match(/^ver snippet de evento$/)) ||
+            !parts.some(s => /^quase pronto[.!]?\s*voce criou 1 acao de conversao[.!]?$/.test(s)) ||
+            !parts.includes(goal) || !parts.includes("novo") || !parts.includes("medida por 1 nova acao de conversao") ||
+            !parts.includes("meta de conversao") || !parts.includes("nome da conversao") ||
+            parts.some(s => /conversoes otimizadas (?:ja )?(?:estao )?(?:ativadas|ativas|configuradas)/.test(s))) return false;
+        return click(box) && "declined";
+      }
+      if (box.getAttribute("aria-checked") !== "false" && box.checked !== false) return false;
+    } else if (data.declined || parts.includes(offer)) return false;
+    return !agreement.length && click(finish);
   }
   if (all('[aria-busy="true"]').length) return false;
 
@@ -76,13 +122,14 @@ function goalScreen(op, data = {}) {
     if (data.key === "conversions" && match(/^resumo$/).length && candidates.some(el => el.getAttribute("aria-expanded") === "true"))
       return "expanded";
     if (candidates.length > 1) return fail();
-    return click(one(candidates));
+    if (!candidates.length && data.visual) return {visual:data.key,value:true};
+    return navigateByLabel(one(candidates), data.key);
   }
 
   if (op === "backToSummary") {
     if (full) {
       const choices = match(/^resumo$/);
-      return click(one(choices.length ? choices : nav(/^resumo$/)));
+      return navigateByLabel(one(choices.length ? choices : nav(/^resumo$/)), "summary");
     }
     return summary && match(create).length === 1;
   }
@@ -91,28 +138,30 @@ function goalScreen(op, data = {}) {
     if (!summary) return false;
     const phoneOnly = () => {
       if (!/^\/aw\/conversions\/?$/.test(here.pathname) || match(create).length !== 1 ||
-          match(allActions).length !== 1 || match(/^mostrar painel$/).length !== 1 ||
-          match(/^editar configuracoes da meta$/).length !== 1) return false;
-      const nodes = all('h1,h2,h3,[role="heading"],span,p,div');
+          match(allActions).length !== 1 ||
+          match(/^editar (?:configuracoes da )?meta$/).length !== 1) return false;
+      const nodes = all('h1,h2,h3,h4,[role="heading"],[role="button"],button,span,p,div,[class*="title"]');
       const start = nodes.findIndex(el => clean(label(el)) === "todas as suas metas");
       const end = nodes.findIndex((el, i) => i > start && clean(label(el)) === "metas personalizadas");
       if (start < 0 || end <= start) return false;
       const section = nodes.slice(start + 1, end);
-      const headings = section.filter(el => el.tagName === "H2" || el.getAttribute("role") === "heading")
-        .map(el => clean(label(el)));
+      const headings = section.filter(el => /^H[1-4]$/.test(el.tagName) || el.getAttribute("role") === "heading")
+        .map(el => [clean(label(el)), clean(txt(el))].find(h => h.includes("principais acoes de conversao")) || clean(label(el)));
       const goals = headings.filter(h => h !== "otimizacao do ciclo de vida do cliente");
-      return headings.includes("otimizacao do ciclo de vida do cliente") && goals.length === 1 &&
-        /^padrao da conta lead telefonico campanhas .*principais acoes de conversao 1(?: |$)/.test(goals[0]) &&
+      return goals.length === 1 &&
+        /^(?:(?:phone|call|phone_in_talk)\s*)?padrao da conta\s*lead telefonico\s*campanhas\b.*principais acoes de conversao\s*1(?:\D|$)/.test(goals[0]) &&
         !section.some(el => /\b(?:compras?|visualizacao de pagina|page ?view)\b/.test(clean(label(el))));
     };
     if (!full && op === "inventory" && match(allActions).length) {
       if (data.allowDirect && phoneOnly()) return { purchase: null, pageView: null, source: "phone" };
       if (data.allowDirect && !data.settled) return "settling";
-      return !data.opened && click(one(match(allActions))) && "all";
+      return !data.opened && navigateByLabel(one(match(allActions)), "all","all");
     }
     if (op === "create" && data.source) {
       if (full || !match(allActions).length || (data.source === "phone" && !phoneOnly())) return false;
-      return click(one(match(create)));
+      const buttons = match(create);
+      if (!buttons.length && data.visual) return {visual:"create",value:true};
+      return navigateByLabel(one(buttons), "create");
     }
     const list = { purchase: null, pageView: null };
     const links = {};
@@ -125,9 +174,9 @@ function goalScreen(op, data = {}) {
     // a grade com o total de todas as conversões participa da paginação.
     let grid = document;
     if (full) {
-      const grids = unique(all('particle-table, .particle-table, [role="grid"]')
+      const grids = unique(all('particle-table, .particle-table, [role="grid"], [role="table"], table')
         .filter(el => all(rowSelector, el).some(isTotal)));
-      if (grids.length > 1) return fail();
+      if (grids.length > 1) return fail("GOALS", "grids");
       grid = one(grids);
       if (!grid) return false;
       const status = /^(?:filter_list\s*)?status\s*:\s*todos(?:\s*(?:cancel|close))?$/;
@@ -135,21 +184,37 @@ function goalScreen(op, data = {}) {
         .filter(el => !grid.contains(el) && matches(el, status));
       if (!filters.length) return false;
       const filterTable = filters.map(el => el.closest('table,[role="table"]')).find(Boolean);
-      if (filterTable && all(rowSelector, filterTable).some(row => !filters.some(el => row.contains(el)))) return fail();
+      if (filterTable && all(rowSelector, filterTable).some(row => !filters.some(el => row.contains(el)))) return fail("GOALS", "filters");
     }
     const rows = [];
-    for (const row of unique(all(rowSelector, grid))) {
-      if (isTotal(row) || all('th,[role="columnheader"]', row).length && !all(cells, row).length) continue;
+    let spacers = false;
+    const semantic = all('tr,[role="row"]', grid);
+    const candidates = semantic.some(isTotal) ? semantic : all(rowSelector, grid);
+    for (const row of unique(candidates)) {
+      if (isTotal(row)) continue;
+      const headers = all('th,[role="columnheader"]', row);
+      // A primeira célula do cabeçalho contém a seleção geral, sem role de coluna.
+      if (headers.length && (!all(cells, row).length ||
+          (headers.some(el => matches(el, /^acao de conversao$/)) &&
+           headers.some(el => matches(el, /^origem da conversao$/)) &&
+           !all('a,[role="link"]', row).length))) continue;
       if (!all(cells, row).length) {
-        if (full) return fail();
+        if (full) {
+          const caption = /^(?:leads? de chamada(?:s telefonicas)?|lead telefonico|compras?|visualizac(?:ao|oes) de paginas?)(?:\s*\(meta padrao da conta\))?$/;
+          if (all('a,button,[role="link"],[role="checkbox"]', row).length)
+            return fail("GOALS", "interactive");
+          if (!matches(row, caption) && (txt(row) || label(row))) return fail("GOALS", "header");
+          spacers = true;
+        }
         continue;
       }
       rows.push(row);
     }
-    const totals = all('p,span,[class*="pagin"],[class*="range"]').map(txt)
+    const totals = all('p,span,div,[class*="pagin"],[class*="range"]').map(txt)
       .map(s => /^(\d+)\s*[-–]\s*(\d+)\s+de\s+(\d+)$/i.exec(s)).filter(Boolean);
-    if (totals.some(m => +m[1] !== 1 || +m[2] !== +m[3] || +m[3] !== rows.length)) return fail();
-    if (match(/^(?:proxima pagina|pagina seguinte)$/).some(el => !disabled(el))) return fail();
+    if (spacers && !totals.length) return false;
+    if (totals.some(m => +m[1] !== 1 || +m[2] !== +m[3] || +m[3] !== rows.length)) return fail("GOALS", "count");
+    if (match(/^(?:proxima pagina|pagina seguinte)$/).some(el => !disabled(el))) return fail("GOALS", "pagination");
     const empty = all("p,div,span,h2,h3").some(el => /^(?:nenhuma acao de conversao|voce ainda nao tem (?:nenhuma )?acao de conversao|nenhuma conversao)(?: encontrada)?[.!]?$/.test(clean(txt(el))));
     if (!rows.length && !empty) return false;
     for (const row of rows) {
@@ -158,14 +223,14 @@ function goalScreen(op, data = {}) {
       if (full) values.push(clean(txt(row.previousElementSibling)).replace(/\s*\(meta padrao da conta\)$/, ""));
       const page = values.some(s => /^(?:visualizac(?:ao|oes) de paginas?|page ?view)$/.test(s));
       const buy = values.some(s => /^compras?$/.test(s));
-      if (values.some(value => host(value) && host(value) !== data.host)) return fail();
+      if (values.some(value => host(value) && host(value) !== data.host)) return fail("GOALS", "host");
       const link = one(all('a, [role="link"]', row).filter(el =>
         el.hasAttribute("href") ? /\/conversions\/|ctId=/.test(el.getAttribute("href")) : true));
       const name = txt(link);
       const kind = buy ? "purchase" : page ? "pageView" :
         /^onerundred - compra$/.test(clean(name)) ? "purchase" :
         /^onerundred - visualizacao de pagina$/.test(clean(name)) ? "pageView" : "";
-      if (!kind || (buy && page)) return fail();
+      if (!kind || (buy && page)) return fail("GOALS", "kind");
       const error = kind === "purchase" ? "PURCHASE" : "PAGEVIEW";
       const href = link?.getAttribute("href");
       const id = href ? resource(href) : null;
@@ -184,6 +249,8 @@ function goalScreen(op, data = {}) {
       const item = list[kind];
       if (!item || (item.id && item.id !== data.id) || item.name !== data.name || item.primary !== data.primary)
         return fail(kind === "purchase" ? "PURCHASE" : "PAGEVIEW");
+      if (item.name === (kind === "purchase" ? "Onerundred - Compra" : "Onerundred - Visualização de página"))
+        return navigateByLabel(links[kind],kind+"Link");
       return click(links[kind]);
     }
     if (full || list[data.kind] || (!totals.length && !empty)) return fail();
@@ -206,7 +273,7 @@ function goalScreen(op, data = {}) {
     if (!onDetail()) return false;
     const manager = match(/^usar o (?:gerenciador de tags do google|google tag manager)$/);
     const manual = match(/^instalar a tag (?:por conta propria|voce mesmo)$/);
-    if (op === "tagSetup") return manager.length || manual.length ? true : click(one(match(/^configuracao da tag$/)));
+    if (op === "tagSetup") return manager.length || manual.length ? true : click(one(match(/^(?:configuracao da tag|mostrar configuracao(?: de .+)?)$/)));
     if (op === "tagMode") return manager.length
       ? click(one(manager)) && "manager" : click(one(manual)) && "snippet";
     const ids = new Set(), labels = new Set();
@@ -234,7 +301,8 @@ function goalScreen(op, data = {}) {
 
   const setup = /^\/aw\/conversions\/setup\/?$/.test(here.pathname);
   // O Ads mantém o painel anterior no DOM mesmo depois de fechá-lo.
-  const urlInput = one(all('input[type="url"]').filter(el => {
+  const urlInput = one(all('input:not([type="hidden"])').filter(el => {
+    if (el.getAttribute("type") !== "url" && ![label(el), el.getAttribute("placeholder")].some(v => clean(v) === "url da pagina da web")) return false;
     const box = el.getBoundingClientRect?.();
     return !box || (box.right > 0 && box.left < window.innerWidth);
   }));
@@ -257,6 +325,8 @@ function goalScreen(op, data = {}) {
       if ((key === "confirm" || key === "save") && !data.verified) return fail();
       if (key === "confirm" && !data.commit) return "check";
       if (key === "save" && !data.commit) return "ready";
+      if (["category","expand","manual","settings","optimization","editSource","new"].includes(key))
+        return navigateByLabel(el, key === "category" ? data.kind : key, key);
       return click(el) && key;
     };
     const later = match(/^mostrar-me mais tarde$/);
@@ -268,15 +338,29 @@ function goalScreen(op, data = {}) {
         return step("scan", one(match(/^verificar$/)));
       }
       if (urlInput.value !== data.url || !tagHeading()) return fail();
-      const panel = urlInput.closest('[role="dialog"], [role="region"], material-drawer, material-dialog, [class*="drawer"]') || document;
+      // O painel lateral pode ser um componente sem role de diálogo. Limite
+      // a seleção ao bloco que contém a URL conferida e o título da tag.
+      const captions = all('h1,h2,h3,p,span,div,[role="heading"]').filter(el =>
+        clean(txt(el)) === "conectar usando a tag do google");
+      const done = one(match(/^concluido$/));
+      if (!done) return false;
+      let panel = urlInput.parentNode;
+      while (panel && panel !== document && (!panel.contains(done) || !captions.some(el => panel.contains(el)))) panel = panel.parentNode;
+      if (!panel || panel === document) return false;
       const boxes = unique(all('[role="checkbox"], material-checkbox, input[type="checkbox"]', panel));
-      const box = one(boxes.filter(el => !label(el) || clean(label(el)) === "tag do google"));
-      if (!box || boxes.some(el => el !== box && checked(el))) return fail();
+      if (!boxes.length) return false;
+      // A caixa do Material pode ter apenas o ícone (inclusive quando já marcada).
+      // A legenda da única opção é a fonte de verdade neste painel.
+      const box = one(boxes);
+      if (!box) return fail("GOALS", "checkbox");
+      if (!/tag do google/.test(clean(txt(panel)))) return false;
+      const explicit = clean(box.getAttribute("aria-label"));
+      if (explicit && !/^(?:[01]|(?:conectar usando a )?tag do google)$/.test(explicit)) return fail("GOALS", "checkbox");
       if (!checked(box)) return step("googleTag", box);
       if (!data.commit) return "checkPanel";
-      return step("panelDone", one(match(/^concluido$/).filter(el => panel === document || panel.contains(el))));
+      return step("panelDone", done);
     }
-    const domain = field(/^(?:(?:dominio|url) do site|insira o dominio do site(?: em que voce quer medir as conversoes)?)$/);
+    const domain = !data.category && field(/^(?:(?:dominio|url) do site|insira o dominio do site(?: em que voce quer medir as conversoes)?)$/);
     if (domain) {
       if (domain.value && ![data.host, "https://" + data.host, data.url].includes(domain.value)) return fail();
       if (!fill(domain, data.host)) return false;
@@ -296,16 +380,16 @@ function goalScreen(op, data = {}) {
       return null;
     };
     const web = setup ? sourceBox(/^conversoes em um site$/) : one(match(/^conversoes em um site$/));
-    if (web && (setup || web.getAttribute("role") === "checkbox") && !checked(web)) return step("website", web);
+    if (!data.category && web && (setup || web.getAttribute("role") === "checkbox") && !checked(web)) return step("website", web);
     const source = match(/^editar fontes? de dados$/);
-    if (setup && source.length) {
+    if (setup && !data.category && source.length) {
       if (data.previous === "sources") return false;
       const phones = sourceBox(/^conversoes de chamadas telefonicas$/);
       const apps = sourceBox(/^conversoes em um app$/);
       const offline = sourceBox(/^conversoes off-line$/);
       if (!web || !checked(web) || !phones || !apps || !offline) return false;
       if (checked(phones)) return step("phones", phones);
-      if (checked(apps) || checked(offline)) return fail();
+      if (checked(apps) || checked(offline)) return fail("GOALS", "source");
       if (!data.sourceDone) return step("editSource", one(source));
       const expected = all('div,p,span,a,[role="heading"]').some(el => txt(el) === data.url);
       if (!expected) return false;
@@ -316,34 +400,68 @@ function goalScreen(op, data = {}) {
       if (!web && !heading("Conversões em um site")) return fail();
       return step("editSource", one(source));
     }
-    const google = one(match(/^tag do google$/));
+    // A mesma legenda existe em Valor. Só selecione a fonte antes da categoria.
+    const google = !data.category && !data.sourceDone && one(match(/^tag do google$/));
     if (google) {
       if (!all('h1,h2,h3,p,span,[role="heading"]').some(el => clean(txt(el)) === data.host)) return fail();
       return step("source", google);
     }
     const target = data.kind === "purchase" ? /^compra(?: quando .*)?$/ : /^visualizacao de pagina(?: quando .*)?$/;
     if (!data.category && heading("Agrupe suas conversões")) {
-      const choices = unique(controls.filter(el => target.test(clean(label(el))) ||
-        all("span", el).some(caption => target.test(clean(txt(caption))))));
+      const category = data.kind === "purchase" ? "compra" : "visualizacao de pagina";
+      const isCategory = text => {
+        const s = clean(text).replace(/^(?:shopping_cart|shopping_bag|visibility|pageview|web_asset|web)\s*/, "");
+        return target.test(s) || s.startsWith(category + "quando ");
+      };
+      const choices = unique(controls.filter(el => {
+        if (isCategory(label(el)) || isCategory(txt(el))) return true;
+        if (all('button,[role="button"]', el).length) return false;
+        return all("div,span,p,h2,h3,h4,strong", el).some(caption => clean(txt(caption)) === category);
+      }));
       if (choices.length) return step("category", one(choices));
+      if (data.visual && !match(/^ver (?:tudo|todas as categorias)$/).length)
+        return {visual:data.kind,value:"category"};
       return step("expand", one(match(/^ver (?:tudo|todas as categorias)$/)));
     }
-    const manual = one(match(/^manualmente (?:com|usando) codigo(?: |$)/));
+    // O Google renderiza o ícone, o título e a explicação em nós distintos.
+    // Resolva o controle pelo título, incluindo legenda vizinha ou aria-labelledby.
+    const choices = pattern => {
+      const radios = all('material-radio,[role="radio"],input[type="radio"]', surface);
+      const captions = all("div,span,p,label,strong,h2,h3,h4", surface)
+        .filter(el => pattern.test(clean(txt(el))));
+      const byTitle = radios.filter(el => {
+        const refs = norm(el.getAttribute("aria-labelledby")).split(" ");
+        return [label(el), txt(el)].some(v => pattern.test(clean(v).replace(/^radio_button_(?:un)?checked\s*/, ""))) ||
+          captions.some(c => el.contains(c) || (c.id && refs.includes(c.id)) || (c.tagName === "LABEL" && c.contains(el)));
+      });
+      if (byTitle.length) return unique(byTitle);
+      const adjacent = unique(captions).map(c => {
+        for (let group = c.parentNode; group && group !== document; group = group.parentNode) {
+          const nearby = unique(radios.filter(r => group.contains(r)));
+          if (nearby.length) return one(nearby);
+        }
+      }).filter(Boolean);
+      return [...new Set(adjacent)];
+    };
+    const manualTitle = /^manualmente (?:com|usando) codigo(?:\s|instale|$)/;
+    const manual = one(choices(manualTitle)) || (!setup && one(match(manualTitle)));
     if (manual && !data.manual) return checked(manual) ? "manual" : step("manual", manual);
     const conversionName = field(/^nome da (?:acao de )?conversao(?:: insira um nome para a conversao\.?)?$/);
     if (conversionName) {
       if (!fill(conversionName, data.name)) return false;
-      const option = one(match(role));
+      const option = one(choices(role));
       if (!option) return step("optimization", one(match(optimization)));
+      if (data.kind === "pageView" && !checked(option) && disabled(option))
+        return data.rechecked ? fail("PAGEVIEW_LOCKED") : "checkLocked";
       if (!checked(option)) return step("role", option);
-      const count = match(data.kind === "purchase" ? /^todas(?: |$)/ : /^uma(?: |$)/)
-        .filter(el => el.getAttribute("role") === "radio" || el.tagName === "MATERIAL-RADIO");
+      const count = choices(data.kind === "purchase" ? /^todas(?: |$)/ : /^uma(?: |$)/);
       if (count.length && !checked(count[0])) return step("count", one(count));
       return step("confirm", one(match(/^concluido$/)));
     }
     // No painel real o botão Concluído aparece antes das configurações.
     // Espere a opção manual ser selecionada e o formulário carregar.
     if (manual || heading("Criar uma conversão")) {
+      if (!data.manual && !manual && data.visual && data.category) return {visual:"manual",value:"manual"};
       if (!data.manual || data.configured || (manual && !checked(manual))) return false;
       return step("settings", one(match(/^configuracoes de conversao$/)));
     }
@@ -360,6 +478,7 @@ function goalScreen(op, data = {}) {
           match(/^editar configuracoes$/).length !== 1) return false;
       return step("save", one(match(/^salvar e continuar$/)));
     }
+    if (setup) return false;
     const buttons = [
       ["category", target], ["expand", /^ver (?:tudo|todas as categorias)$/],
       ["new", /^criar conversao$/], ["manual", /^manualmente usando codigo$/],
@@ -382,11 +501,41 @@ async function ensureGoals(ui, plan) {
   const fail = reason => { throw Object.assign(new Error(reason), { code: reason }); };
   let host;
   const run = async (method, op, data) => {
+    const steps = ["later","website","phones","editSource","scan","googleTag","panelDone","sources",
+      "category","expand","new","manual","settings","optimization","role","count","confirm","save","verify","source","next","continue"];
+    const last = data?.commit || data?.previous || data?.key;
+    const stage = op + (steps.includes(last) || ["goals","conversions","summary"].includes(last) ? "-" + last : "");
+    ui.trace?.(stage);
+    if (ui.trace) ui.inspectStep = async () => {
+      const view = await ui.eval(goalScreen, "screenState", { name:data?.name });
+      if (["busy","gridReady","gridLoading","summary","detail","title","setup","other"].includes(view))
+        ui.trace(stage+"-"+view);
+    };
     const out = await ui[method](goalScreen, op, { host, ...data });
-    if (out?.error) fail(out.error);
+    if (out?.error) {
+      if (["grids", "filters", "header", "interactive", "count", "pagination", "host", "kind", "checkbox", "panel", "source", "role", "name"].includes(out.reason))
+        ui.trace?.(op + "-error-" + out.reason);
+      fail(out.error);
+    }
     return out;
   };
-  const wait = (op, data) => run("wait", op, data);
+  const intents = {
+    goals:["Metas"], summary:["Resumo"], conversions:["Conversões"], all:["Ver todas as ações de conversão"],
+    create:["Criar ação de conversão"], expand:["Ver tudo","Ver todas as categorias"],
+    editSource:["Editar fontes de dados"], new:["Criar conversão"], manual:["Manualmente com código","Manualmente usando código"],
+    settings:["Configurações de conversão"], optimization:["Otimização de ações"],
+    purchase:["Compra"], pageView:["Visualização de página"],
+    purchaseLink:["Onerundred - Compra"],pageViewLink:["Onerundred - Visualização de página"],
+  };
+  const wait = async (op, data) => {
+    const out = await run("wait", op, { ...data, visual:!!ui.visualClick });
+    if (!out?.visual) return out;
+    const { visual:key, value } = out;
+    if (!Object.hasOwn(intents,key)) fail(code);
+    const kind = key.endsWith("Link") ? "link" : ["manual","purchase","pageView"].includes(key) ? "choice" : "button";
+    if (await ui.visualClick({scope:"goals",kind,labels:intents[key],anchor:out.anchor})) return value;
+    return run("wait", op, data);
+  };
   const clickOnce = async (op, data) => {
     if (await ui.check() === false) fail("ACCOUNT");
     if (!await run("eval", op, data)) fail(code);
@@ -453,6 +602,10 @@ async function ensureGoals(ui, plan) {
           dismissed: visited.has("later"), category: visited.has("category"), manual: visited.has("manual"), opened: visited.has("new"),
           configured: visited.has("confirm") && visited.has("category") && visited.has("manual") };
         let step = await wait("wizard", state);
+        if (step === "checkLocked") {
+          await ui.sleep(1000);
+          step = await wait("wizard", { ...state, rechecked:true });
+        }
         if (step === "scan") {
           // A verificação do site no Google Ads pode levar mais de dois minutos.
           // Aguarde somente o resultado do primeiro clique, sem reenviar.
@@ -481,10 +634,13 @@ async function ensureGoals(ui, plan) {
         }
         if (step === "ready") {
           await clickOnce("wizard", { ...state, commit: "save" });
-          await wait("complete");
+          if (await wait("complete", params) === "declined")
+            await wait("complete", { ...params, declined: true });
           break;
         }
         if (step === "source") verified = true;
+        // A tela de fontes às vezes restaura as chamadas ao fechar o painel do site.
+        if (step === "panelDone") visited.delete("phones");
         if (visited.has(step) || visited.size > 28) fail(code);
         visited.add(step);
         previous = step;
@@ -520,10 +676,11 @@ async function ensureGoals(ui, plan) {
     if ((plan.pageViewConversionId && tag.pageViewConversionId !== plan.pageViewConversionId) ||
         (plan.pageViewLabel && tag.pageViewLabel !== plan.pageViewLabel)) fail(code);
     await ui.check();
+    delete ui.inspectStep;
     return { purchase: goals.purchase.id, pageView: goals.pageView.id, ...tag };
   } catch (err) {
     if (err?.code === "ACCOUNT") throw err;
-    fail(["GOALS", "PURCHASE", "PAGEVIEW", "PAGEVIEW_TAG"].includes(err?.code) ? err.code : code);
+    fail(["GOALS", "PURCHASE", "PAGEVIEW", "PAGEVIEW_LOCKED", "PAGEVIEW_TAG"].includes(err?.code) ? err.code : code);
   }
 }
 

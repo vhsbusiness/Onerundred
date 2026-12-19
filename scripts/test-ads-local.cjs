@@ -583,6 +583,22 @@ test("/execute · só aceita rotação para a campanha confirmada e usa o novo t
   }
 });
 
+test("/execute · a rotação só aceita renovar a etapa de ativação da mesma campanha", async () => {
+  const next = Buffer.alloc(32, 8).toString("base64url");
+  const activation = { runToken:next, orderId:start.orderId, customerId:start.customerId, campaignId:"678" };
+  for (const step of ["ACTIVATE","PUBLISH","PURCHASE"]) {
+    const c = mockButtons(async (ui,_start,post) => {
+      await post("finish",{campaignId:"678",status:"PAUSED"});
+      await ui.progress(step);
+      await post("finish",{campaignId:"678",status:"ENABLED"});
+    }, { replies:[Response.json({ok:true, activation}),responseOk(),responseOk()] });
+    await c.send(execution);
+    const msgs = c.calls.slice(3).map(r => JSON.parse(r.body));
+    assert.deepEqual(msgs.map(x => x.action), step === "ACTIVATE" ? ["buttonsProgress","finish"] : ["failed"]);
+    assert.ok(msgs.every(x=>x.runToken===next));
+  }
+});
+
 test("/execute · não permite mandar os bilhetes ao navegador e limita espera sem repetir escrita", async () => {
   const document = { title, querySelectorAll:()=>[] };
   const c=mockButtons(async ui => {

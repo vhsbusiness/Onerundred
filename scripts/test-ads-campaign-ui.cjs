@@ -62,8 +62,10 @@ function fixture(options = {}) {
         options.filtered ? "Nenhum resultado com os filtros aplicados" : "Você ainda não tem campanhas.") + button("Nova campanha"),
       resume: '<div role="dialog">Retomar rascunho ' + (options.unrelated ? "Outra campanha" : plan.name) + button("Retomar rascunho") + "</div>",
       goal: button("Vendas") + next,
-      type: button("Geração de demanda") + button("Continuar"),
+      type: (options.descriptive ? '<button><span>Geração de demanda</span><span> Mostre anúncios em vídeo</span></button>' :
+        options.selected ? '<button aria-pressed="true">Geração de demanda</button>' : button("Geração de demanda")) + button("Continuar"),
       settings: input("Nome da campanha") + button("Maximizar conversões") +
+        (options.goalSelection ? '<div role="group"><h3>Metas de conversão</h3>' + check("Compras",false) + check("Chamadas",true) + '</div>' : "") +
         button("Orçamento diário médio") + '<div>' + (options.usd ? "US$" : "R$") + input("Orçamento diário médio") + '</div>' + next,
       group: input("Nome do grupo de anúncios") + button("Quero escolher") + check("YouTube", false) + check("Gmail", true) +
         check("Discover", true) + check("Maps", false) + check("Rede de Display do Google", true) + button("Inserir outro local") +
@@ -92,7 +94,7 @@ function fixture(options = {}) {
         '<a href="/aw/settings?campaignId=321">Configurações da campanha</a>' +
         '<a href="/aw/adgroups?campaignId=321">Grupos de anúncios</a>' +
         '<a href="/aw/ads?campaignId=321">Anúncios</a></nav><h1>' + plan.name + '</h1>';
-      if (to === "config") html += "<p>Geração de demanda</p><p>Maximizar conversões</p><p>Orçamento diário: R$ 30,00</p>";
+      if (to === "config") html += "<p>Meta de conversão: Compras</p><p>Geração de demanda</p><p>Maximizar conversões</p><p>Orçamento diário: R$ 30,00</p>";
       if (to === "groups") html += "<p>Locais: Reino Unido</p><p>Canais: YouTube</p>";
       if (to === "creative") html += [marker + "video", options.divergent ? "https://errado.test/store" : plan.url,
         "Exemplo", ...texts, vid, img].map(line => "<p>" + line + "</p>").join("");
@@ -101,6 +103,7 @@ function fixture(options = {}) {
     if (screen === "list" && writes.length && options.wrongAfter) html = html.replace(plan.name,plan.name+" alterada");
     if (screen === "list") {
       if (options.particle) html = html.replace('<tr role="row">','<particle-table-row>').replace('</tr>','</particle-table-row>');
+      if (options.dailyCell) html = html.replace("R$ 30,00/dia", options.dailyCell);
       if (options.wrongBudget) html = html.replace('R$ 30,00/dia','130,00 BRL/dia');
       if (options.multiID) html = html.replace('?campaignId=321','?campaignId=321&campaignId=654');
       if (options.paginated) html += '<button aria-label="Próxima página">Próxima página</button>';
@@ -138,6 +141,7 @@ function fixture(options = {}) {
       if (label === "Agora não") return render("list");
       if (label === "Avançar" || label === "Continuar") {
         if (screen === "settings") {
+          if (options.goalSelection) assert.deepEqual(doc.querySelectorAll('[aria-checked="true"]').map(n => n.innerText), ["Compras"]);
           assert.equal(doc.querySelector("input").value, plan.name);
           assert.equal(Number(doc.querySelectorAll("input")[1].value.replace(",", ".")), 30);
         }
@@ -228,8 +232,114 @@ function fixture(options = {}) {
       return file;
     },
   };
-  return { ui, events, writes };
+  const visuals = [];
+  if (options.visual) ui.visualClick = async q => {
+    visuals.push(q);
+    if (options.visual === "no-match") return false;
+    const found = doc.querySelectorAll("button,a,material-list-item").filter(n =>
+      q.labels.includes(n.innerText.trim().replace(/^\+\s*/, "")) || q.labels.includes(n.querySelector("span")?.innerText.trim()));
+    if (found.length !== 1) return false;
+    found[0].click();
+    if (options.visual === "lost" && q.labels.includes("Geração de demanda")) throw Error("resposta perdida");
+    return true;
+  };
+  return { ui, events, writes, visuals };
 }
+
+test("navegação visual usa rótulos locais, reconhece o tipo com descrição e nunca delega ações finais", async () => {
+  const s = fixture({visual:true,descriptive:true,goalSelection:true});
+  assert.equal((await createCampaign(s.ui,plan)).status,"ENABLED");
+  assert.deepEqual(s.writes,["Publicar campanha"]);
+  for (const q of s.visuals) {
+    assert.deepEqual(Object.keys(q).sort(),["kind","labels","scope"]);
+    assert.equal(q.scope,"campaign");
+    assert.ok(q.labels.every(l => /^(?:Campanhas|Vendas|Geração de demanda(?: \(Demand Gen\))?|Quero escolher|Selecionar canais manualmente|Anúncio (?:em|de) vídeo|Avançar|Continuar|Próxim[ao]|Vídeos|Adicionar vídeos?|Selecionar vídeos|Logotipos?|Adicionar logotipos?)$/.test(l)));
+  }
+  assert.ok(s.visuals.some(q => q.kind === "link" && q.labels.includes("Campanhas")));
+  assert.ok(s.visuals.some(q => q.kind === "button" && q.labels.includes("Avançar")));
+  assert.ok(s.visuals.some(q => q.kind === "choice" && q.labels.includes("Geração de demanda")));
+  assert.equal(s.events.filter(e => e.startsWith("Geração de demanda")).length,1);
+  assert.equal(s.events.filter(e => e === "Avançar").length,3);
+});
+
+test("ausência de correspondência visual conserva a navegação original e não repete seleção já feita", async () => {
+  const s = fixture({visual:"no-match",selected:true});
+  assert.equal((await createCampaign(s.ui,plan)).status,"ENABLED");
+  assert.ok(s.visuals.length > 0);
+  assert.ok(!s.visuals.some(q => q.labels.includes("Geração de demanda")));
+  assert.ok(!s.events.includes("Geração de demanda"));
+  assert.deepEqual(s.writes,["Publicar campanha"]);
+});
+
+test("incerteza no clique visual interrompe sem tentar novamente pelo DOM", async () => {
+  const s = fixture({visual:"lost"});
+  await assert.rejects(createCampaign(s.ui,plan));
+  assert.equal(s.events.filter(e => e === "Geração de demanda").length,1);
+  assert.deepEqual(s.writes,[]);
+});
+
+test("navegação visual mantém as verificações de lista, destino e autorização", async () => {
+  const s = fixture({exists:true,visual:true,sections:true});
+  assert.equal((await activateCampaign(s.ui,{...plan,campaignId:"321"})).status,"ENABLED");
+  assert.ok(s.visuals.length && s.visuals.every(q => q.labels.join() === "Campanhas"));
+  assert.deepEqual(s.writes,["Ativar"]);
+  for (const options of [{nav:"external"},{nav:"ambiguous"},{filtered:true},{auth:true}]) {
+    const t = fixture({...options,visual:true});
+    await assert.rejects(createCampaign(t.ui,plan));
+    assert.ok(t.visuals.every(q => !options.nav && q.labels.join() === "Campanhas"));
+    assert.deepEqual(t.writes,[]);
+  }
+});
+
+test("retomada com campanha que chegou depois da primeira leitura nunca inicia publicação", async () => {
+  const s = fixture({exists:true, lateRow:true});
+  assert.deepEqual(await createCampaign(s.ui,plan), {campaignId:"321", status:"PAUSED"});
+  assert.ok(!s.events.includes("Nova campanha"));
+  assert.deepEqual(s.writes,[]);
+});
+
+test("orçamento deve ser o valor diário, sem usar a coluna de custo ou valor auxiliar", async () => {
+  for (const options of [
+    { dailyCell:"R$ 90,00/dia · custo R$ 30,00" },
+    { dailyCell:"R$ 30,00/dia · R$ 90,00/dia" },
+    { badReview:["R$ 30,00","R$ 130,00 · custo hoje R$ 30,00"] },
+  ]) {
+    const s = fixture({exists:true,...options});
+    await assert.rejects(activateCampaign(s.ui,{...plan,campaignId:"321"}));
+    assert.deepEqual(s.writes,[]);
+  }
+  const s = fixture({exists:true,dailyCell:"30 BRL/dia · custo R$ 12,00"});
+  assert.equal((await activateCampaign(s.ui,{...plan,campaignId:"321"})).status,"ENABLED");
+});
+
+test("Canal no singular deve identificar YouTube e rejeitar Gmail na revisão curta", async () => {
+  const s = fixture({exists:true,badReview:["Canais: YouTube","Canal: YouTube"]});
+  assert.equal((await activateCampaign(s.ui,{...plan,campaignId:"321"})).status,"ENABLED");
+  const t = fixture({compact:true,goalSelection:true,badReview:["<h1>Revisar campanha","<p>Canal: Gmail</p><h1>Revisar campanha"]});
+  await assert.rejects(createCampaign(t.ui,plan));
+  assert.deepEqual(t.writes,[]);
+});
+
+test("Compra é obrigatória antes da publicação e da ativação", async () => {
+  for (const exists of [false,true]) {
+    for (const goal of ["Chamadas", "", "Metas de conversão: Compras, Chamadas"]) {
+      const s = fixture({exists,badReview:["Compras", goal]});
+      const run = exists ? activateCampaign(s.ui,{...plan,campaignId:"321"}) : createCampaign(s.ui,plan);
+      await assert.rejects(run);
+      assert.deepEqual(s.writes,[]);
+    }
+  }
+  const s = fixture({compact:true});
+  await assert.rejects(createCampaign(s.ui,plan));
+  assert.deepEqual(s.writes,[]);
+});
+
+test("a ativação também requer uma reserva válida no instante do clique", async () => {
+  const s = fixture({exists:true});
+  s.ui.progress = async step => { if (step === "ACTIVATE") throw Error("reserva expirada"); };
+  await assert.rejects(activateCampaign(s.ui,{...plan,campaignId:"321"}),{code:"ACTIVATE"});
+  assert.deepEqual(s.writes,[]);
+});
 
 test("Demand Gen · cria uma única campanha e confirma ID e estado na tabela", async () => {
   for (const pause of [false, true]) {
@@ -280,7 +390,7 @@ test("Demand Gen · uma publicação incerta nunca é repetida", async () => {
 });
 
 test("Demand Gen · espera as etapas e confere campos antes da revisão resumida", async () => {
-  const s = fixture({ compact: true, delayed: true, balance: true, resume: true });
+  const s = fixture({ compact: true, delayed: true, balance: true, resume: true, goalSelection:true });
   const result = await createCampaign(s.ui, plan);
   assert.equal(result.campaignId, "321");
   assert.deepEqual(s.writes, ["Publicar campanha"]);

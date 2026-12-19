@@ -390,6 +390,8 @@ export async function executeRun(input: Input, authorization: string | null) {
   }
   if (action === "buttonsGoals") return saveGoals(session, input);
   if (action === "failed") {
+    if (input.failureCode === "PAGEVIEW_LOCKED" && run.stage === "both")
+      return stop(session, "O Google Ads desabilitou a opção Secundária para o PageView. A conversão não foi salva como Principal. A campanha aguarda a configuração da meta.", "PAGEVIEW");
     const step = description(input.failureCode);
     return stop(session, step ? "O Google Ads não confirmou esta etapa · " + step + ". Confira a tela do perfil antes de retomar."
       : "O Google Ads não confirmou a operação. Confira a conta e o resultado antes de tentar novamente.",

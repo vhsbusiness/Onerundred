@@ -80,6 +80,9 @@ function page(q, act) {
     return true;
   }
   const matching = (labels, scope = controls) => scope.filter(el => labels.includes(key(label(el))));
+  // Alguns cartões de opção têm o título e uma descrição no mesmo botão.
+  const captions = labels => controls.filter(el => labels.includes(key(label(el))) ||
+    all("span,strong,h2,h3,h4",el).some(n => labels.includes(key(text(n)))));
   const list = /^\/aw\/campaigns\/?$/.test(location.pathname);
   const busy = all('[role="progressbar"],[aria-busy="true"]').length > 0;
   if (dialogs.some(d => /autorizar (?:acesso|agora|o acesso)|verifique sua identidade|confirmar sua identidade|fazer login|conceder acesso|verificação em duas etapas/i.test(text(d))))
@@ -98,9 +101,18 @@ function page(q, act) {
       return blocked;
     }
     if (all("input").some(n => key(attr(n,"aria-label") || attr(n,"placeholder")).startsWith("nome da campanha"))) return "settings";
-    if (matching(["geração de demanda","geração de demanda (demand gen)"]).length) return "type";
-    if (matching(["vendas"]).length) return "goal";
+    const available = q.visual ? captions : matching;
+    if (available(["geração de demanda","geração de demanda (demand gen)"]).length) return "type";
+    if (available(["vendas"]).length) return "goal";
     return false;
+  }
+  if (q.op === "visual") {
+    if (busy || dialogs.length || list) return false;
+    const matches = captions(names);
+    if (matches.length > 1) return blocked;
+    if (!matches.length) return false;
+    if (q.choice && selected(matches[0]) === true) return "selected";
+    return enabled(matches[0]);
   }
   if (q.op === "resume") {
     if (dialogs.length !== 1 || !text(root).includes(norm(q.data.name))) return blocked;
@@ -204,9 +216,31 @@ function page(q, act) {
     return true;
   }
   const d = q.data;
-  const daily = s => /(?:R\$\s*30(?:,00)?|(?:^|[^\d.,])30(?:,00)?\s*BRL)(?![\d.,])/.test(s) &&
-    /(?:\/\s*dia|por dia|di[áa]ri[oa])/i.test(s) && !/(?:USD|US\$|orçamento total)/i.test(s);
-  if (["lookup","detail","status","enable"].includes(q.op)) {
+  // O custo e o orçamento podem estar na mesma linha. Só o valor
+  // imediatamente ligado ao período ou ao rótulo diário comprova a verba.
+  const daily = s => {
+    if (/USD|US\$|€|orçamento total/i.test(s)) return false;
+    const amounts = [...s.matchAll(/(?:orçamento\s+(?:médio\s+)?di[áa]rio(?:\s+médio)?\s*:?\s*)?(?:R\$\s*[\d.,]+|[\d.,]+\s*BRL)(?:\s*(?:\/\s*dia|por dia)\b)?/gi)]
+      .map(m => m[0]).filter(part => /di[áa]rio|\/\s*dia|por dia/i.test(part));
+    return amounts.length === 1 && /(?:R\$\s*30(?:,00)?(?![\d.,])|(?:^|\s)30(?:,00)?\s*BRL)/i.test(amounts[0]);
+  };
+  const purchase = s => /^(?:compras?|onerundred - compra)(?:\s*\(site\))?$/i.test(norm(s));
+  if (q.op === "goals") {
+    if (busy || dialogs.length) return false;
+    // Opções da campanha em edição, nunca as configurações padrão da conta.
+    const groups = all('fieldset,[role="group"]',root).filter(g => /^metas? de conversão$/i.test(label(g)) ||
+      all("legend,h2,h3,[role=heading]",g).some(el => /^metas? de conversão$/i.test(text(el))));
+    if (!groups.length) return "absent";
+    if (groups.length !== 1) return blocked;
+    const options = all('[role="checkbox"],input[type="checkbox"]',groups[0]);
+    const buys = options.filter(el => purchase(label(el)));
+    if (buys.length !== 1 || options.some(el => selected(el) === null)) return blocked;
+    const target = !selected(buys[0]) ? buys[0] : options.find(el => el !== buys[0] && selected(el));
+    if (!target) return "confirmed";
+    if (!act) return "change";
+    return click([target], target === buys[0]);
+  }
+  if (["lookup","detail","status","enable","start"].includes(q.op)) {
     if (!list || busy || dialogs.length) return false;
     if (matching(["próxima página","página seguinte","página anterior"]).some(enabled)) return blocked;
     const body = text(document.body);
@@ -219,13 +253,15 @@ function page(q, act) {
       all("a[href]",r).some(a => label(a).includes(d.marker)));
     if (rows.length > 1) return blocked;
     if (!rows.length) {
-      if (q.op !== "lookup" || q.required || q.expected || d.campaignId) return false;
+      if ((q.op !== "lookup" && q.op !== "start") || q.required || q.expected || d.campaignId) return false;
       if (/filtros aplicados|nenhum resultado|remover filtros/i.test(body)) return blocked;
       const empty = /(?:ainda não tem campanhas|nenhuma campanha (?:criada|encontrada)|crie sua primeira campanha|comece a criar sua primeira campanha)/i.test(body);
       if (empty && inventory.length) return blocked;
       if (!empty && (!count || !inventory.length)) return false;
+      if (q.op === "start") return click(matching(names));
       return { empty: true };
     }
+    if (q.op === "start") return blocked;
     const row = rows[0];
     const links = all("a[href]", row).filter(n => text(n) === norm(d.name) || label(n) === norm(d.name));
     if (links.length !== 1 || !daily(text(row)) || !/gera[cç][aã]o de demanda/i.test(text(row))) return blocked;
@@ -305,11 +341,15 @@ function page(q, act) {
     const amounts = lines.filter(line => /(?:\/\s*dia|por dia|orçamento.*di[áa]ri[oa])/i.test(line) && /(?:R\$|BRL|US\$|USD|€)/.test(line));
     if (amounts.some(line => !daily(line))) return blocked;
     if ((!q.section || q.section === "settings") && (!daily(body) || !/gera[cç][aã]o de demanda/i.test(body))) return false;
-    const channels = lines.filter(line => /^canais?\s*:/i.test(line));
+    const channels = lines.filter(line => /^cana(?:l|is)\s*:/i.test(line));
     if (channels.some(line => !/youtube/i.test(line) || /gmail|todos|display|discover|maps/i.test(line))) return blocked;
     const countries = lines.filter(line => /^(?:locais|local|segmentação geográfica)\s*:/i.test(line));
     if (countries.some(line => key(line.split(":").slice(1).join(":")).replace(/,? país$/, "") !== key(d.country))) return blocked;
     if (lines.some(line => /^(?:estratégia de lances|lances):/i.test(line) && !/maximizar conversões/i.test(line))) return blocked;
+    const goals = lines.filter(line => /^(?:metas? de conversão|objetivos? de conversão)\s*:/i.test(line));
+    if (goals.some(line => !purchase(line.slice(line.indexOf(":") + 1)))) return blocked;
+    const hasPurchase = goals.length === 1 || lines.some(purchase);
+    if ((!q.section || q.section === "settings") && !hasPurchase && !q.purchaseChecked) return false;
     const settings = /maximizar conversões/i.test(body);
     const group = countries.length === 1 && channels.length === 1;
     const creative = lines.includes(d.url) && lines.includes(d.business) &&
@@ -370,7 +410,26 @@ async function control(ui, plan, activate) {
     }
     return false;
   }
-  const next = () => click(["Avançar","Continuar","Próxima","Próximo"]);
+  // Só navegação reversível e rótulos locais. Um erro no clique por
+  // coordenadas não autoriza um segundo clique pelo documento.
+  const visual = typeof ui.visualClick === "function";
+  async function visualClick(labels, kind) {
+    const clicked = await ui.visualClick({ labels, scope:"campaign", kind });
+    if (typeof clicked !== "boolean") stop(code);
+    return clicked;
+  }
+  async function navigate(labels, choice = false, optional = false) {
+    if (visual) {
+      const available = await observe({ op:"visual", labels, choice }, true);
+      if (available === "selected") return true;
+      if (available && await visualClick(labels, choice ? "choice" : "button")) {
+        await ui.sleep(160);
+        return true;
+      }
+    }
+    return choice ? choose(labels,optional) : click(labels,optional);
+  }
+  const next = () => navigate(["Avançar","Continuar","Próxima","Próximo"]);
   async function list() {
     // A barra lateral pode abrir um segundo menu. Espere uma mudança real em vez
     // de clicar novamente no mesmo item enquanto o painel está carregando.
@@ -379,7 +438,8 @@ async function control(ui, plan, activate) {
       const q = { op:"navigate", visited };
       const kind = await observe(q);
       if (kind === "ready") break;
-      if (await ui.eval(page,{ ...q, kind },true) !== true) stop(code);
+      const clicked = visual && kind !== "tag" && await visualClick(["Campanhas"],kind === "link" ? "link" : "button");
+      if (!clicked && await ui.eval(page,{ ...q, kind },true) !== true) stop(code);
       visited.push(kind);
       await ui.sleep(160);
     }
@@ -390,6 +450,7 @@ async function control(ui, plan, activate) {
   // registro da campanha na lista podem confirmar o resultado de um clique.
   async function submitOnce(q) {
     await observe(q);
+    if (q.op === "enable") await ui.progress?.("ACTIVATE");
     try {
       const result = await ui.eval(page, q, true);
       if (result === true) return true;
@@ -426,7 +487,14 @@ async function control(ui, plan, activate) {
     await ui.check();
     await action({ op:"dismiss" },true);
     await list();
-    const existing = await observe({ op:"lookup", data });
+    let existing = await observe({ op:"lookup", data });
+    // Ao abrir a tabela o Ads pode exibir uma lista vazia por alguns instantes.
+    // O próprio clique de criação também confere se a ordem continua ausente.
+    for (const delay of [300, 700, 1000]) {
+      if (!existing.empty) break;
+      await ui.sleep(delay);
+      existing = await observe({ op:"lookup", data });
+    }
     if (!existing.empty) {
       const id = existing.campaignId;
       code = "REVIEW";
@@ -443,21 +511,23 @@ async function control(ui, plan, activate) {
     }
     if (activate) stop("ACTIVATE");
     await ui.check();
-    if (!await click(["Nova campanha","Criar uma campanha"], true)) {
-      await click(["Criar","Criar campanha"]);
-      await click(["Campanha","Nova campanha"]);
+    const start = (labels, optional) => action({ op:"start", data, labels },optional);
+    if (!await start(["Nova campanha","Criar uma campanha"], true)) {
+      await start(["Criar","Criar campanha"]);
+      await start(["Campanha","Nova campanha"]);
     }
-    let screen = await observe({ op:"screen", data });
+    const currentScreen = () => observe({ op:"screen", data, visual });
+    let screen = await currentScreen();
     if (screen === "goal") {
-      await choose(["Vendas"]);
-      if (!await observe({ op:"choice", labels:["Geração de demanda","Geração de demanda (Demand Gen)"] },true)) await next();
-      screen = await observe({ op:"screen", data });
+      await navigate(["Vendas"],true);
+      if (!await observe({ op:visual ? "visual" : "choice", labels:["Geração de demanda","Geração de demanda (Demand Gen)"] },true)) await next();
+      screen = await currentScreen();
     }
     if (screen === "type") {
-      await choose(["Geração de demanda","Geração de demanda (Demand Gen)"]);
+      await navigate(["Geração de demanda","Geração de demanda (Demand Gen)"],true);
       const fields = await observe({ op:"count", labels:["Nome da campanha"] });
       if (!fields.count) await next();
-      screen = await observe({ op:"screen", data });
+      screen = await currentScreen();
     }
     if (screen === "resume") {
       await ui.check();
@@ -465,6 +535,17 @@ async function control(ui, plan, activate) {
     } else if (screen !== "settings") stop("CAMPAIGN");
     await set(["Nome da campanha"],data.name);
     await choose(["Maximizar conversões","Conversões"]);
+    let purchaseChecked = false;
+    for (let i = 0; i < 10; i++) {
+      const goals = await observe({ op:"goals" });
+      if (goals === "absent") break;
+      if (goals === "confirmed") {
+        purchaseChecked = true;
+        break;
+      }
+      if (i === 9) stop("REVIEW");
+      await action({ op:"goals" });
+    }
     await choose(["Não, esta campanha não tem anúncios políticos da UE","Não, esta campanha não inclui anúncios políticos da UE"], true);
     code = "BUDGET";
     const budget = ["Orçamento diário médio","Orçamento diário","Orçamento médio diário","Diário"];
@@ -474,7 +555,7 @@ async function control(ui, plan, activate) {
     await next();
     code = "CAMPAIGN";
     await set(["Nome do grupo de anúncios","Nome do grupo"],data.name);
-    await choose(["Quero escolher","Selecionar canais manualmente"]);
+    await navigate(["Quero escolher","Selecionar canais manualmente"],true);
     await toggle(["YouTube"], true);
     for (const labels of [["In-feed no YouTube","In-feed do YouTube"],["In-stream no YouTube","In-stream do YouTube"],["YouTube Shorts"]])
       await toggle(labels,true,true);
@@ -490,12 +571,12 @@ async function control(ui, plan, activate) {
     await next();
     code = "VIDEO";
     await observe({ op:"adReady" });
-    if (!await choose(["Anúncio em vídeo","Anúncio de vídeo"],true)) {
+    if (!await navigate(["Anúncio em vídeo","Anúncio de vídeo"],true,true)) {
       await toggle(["Vídeo"],true);
       await toggle(["Imagem"],false,true);
       await toggle(["Carrossel"],false,true);
     }
-    await click(["Vídeos","Adicionar vídeo","Adicionar vídeos","Selecionar vídeos"]);
+    await navigate(["Vídeos","Adicionar vídeo","Adicionar vídeos","Selecionar vídeos"]);
     await set(["Pesquisar no YouTube","Pesquisar vídeos","Pesquise um vídeo ou cole o URL do YouTube",
       "Pesquise um vídeo ou cole um URL do YouTube","Pesquisar ou colar URL do YouTube","URL do vídeo do YouTube"],
       "https://www.youtube.com/watch?v=" + data.videoId);
@@ -503,7 +584,7 @@ async function control(ui, plan, activate) {
     await saveMedia();
     await observe({ op:"video", data });
     code = "LOGO";
-    await click(["Logotipos","Adicionar logotipo","Adicionar logotipos","Logotipo"]);
+    await navigate(["Logotipos","Adicionar logotipo","Adicionar logotipos","Logotipo"]);
     await observe({ op:"uploadReady" });
     await click(["Upload","Fazer upload","Enviar"], true, true);
     await ui.wait(() => !!document.querySelector('input[type="file"]'));
@@ -524,7 +605,7 @@ async function control(ui, plan, activate) {
       const labels = i === 0 ? [name,"Título curto"] : [name];
       for (const [index,value] of data.copy[i].entries()) {
         const count = await observe({ op:"count", labels, series:true });
-        if (count.count <= index) await click([name, "Adicionar " + name,"Adicionar outro " + name,"Adicionar outra " + name]);
+        if (count.count <= index) await navigate([name, "Adicionar " + name,"Adicionar outro " + name,"Adicionar outra " + name]);
         await set(labels,value,{ series:true,index });
         fields.push({ op:"read", labels, value, series:true,index });
       }
@@ -537,12 +618,12 @@ async function control(ui, plan, activate) {
     await ui.progress?.("REVIEW");
     await ui.check();
     await click(["Revisar campanha","Revisar","Ir para revisão","Avançar"]);
-    if (await observe({ op:"review", data, formChecked:true }) === "list")
+    if (await observe({ op:"review", data, formChecked:true, purchaseChecked }) === "list")
       return await readPublished(false);
     code = "PUBLISH";
     await ui.check();
     await ui.progress?.("PUBLISH");
-    const acknowledged = await submitOnce({ op:"publish", data, formChecked:true });
+    const acknowledged = await submitOnce({ op:"publish", data, formChecked:true, purchaseChecked });
     if (await observe({ op:"afterPublish" }) === "back")
       await action({ op:"choice",labels:["Ir para campanhas","Ver campanhas","Continuar para campanhas"] });
     return await readPublished(acknowledged);

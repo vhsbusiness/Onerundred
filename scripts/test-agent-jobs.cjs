@@ -2023,6 +2023,15 @@ test("Botões · se o Easefy falhar, nunca libera publicação e deixa o vídeo 
   assert.equal(v.order.executionError,true);
   assert.equal(v.order.campaign,undefined);
 });
+test("Botões · PageView bloqueada preserva a ordem e explica por que a campanha não começou", async t=>{
+  const {ad,call,prepare,tag}=await adsAtRun(t,autoOptions);
+  const {runToken}=await call("buttonsStart",await prepare());
+  await call("failed",{runToken,failureCode:"PAGEVIEW_LOCKED"});
+  const result=await ad.read();
+  assert.match(result.message,/desabilitou.*Secundária/);
+  assert.equal(result.order.campaign,undefined);
+  assert.equal(tag.mock.callCount(),0);
+});
 test("Botões · retomada preserva conversões e rótulo, revalida PageView e limita mensagens",async t=>{
   const {ad,call,prepare,tag}=await adsAtRun(t,autoOptions);
   const {runToken}=await call("buttonsStart",await prepare());

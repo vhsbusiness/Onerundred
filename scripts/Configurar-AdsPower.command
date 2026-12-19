@@ -10,9 +10,9 @@ agents="$HOME/Library/LaunchAgents"
 plist="$agents/$label.plist"
 script="$support/adspower-local.cjs"
 base="${0:A:h}"
-connectorModules=(adspower-buttons.cjs adspower-goals.cjs adspower-campaign.cjs adspower-flow.cjs adspower-local.cjs)
+connectorModules=(adspower-visual.cjs adspower-buttons.cjs adspower-goals.cjs adspower-campaign.cjs adspower-flow.cjs adspower-local.cjs)
 legacy="$support/adspower-editor.cjs"
-targets=("$plist" "$legacy")
+targets=("$support/adspower-vision" "$plist" "$legacy" "$support/ads-ultima-etapa.txt")
 for mod in "${connectorModules[@]}"; do targets+=("$support/$mod"); done
 node="$HOME/.nvm/versions/node/v24.22.0/bin/node"
 
@@ -54,6 +54,8 @@ fi
 mkdir -p "$agents" "$support"
 work=$(mktemp -d "$support/instalacao.XXXXXXXX")
 for mod in "${connectorModules[@]}"; do install -m 600 "$base/$mod" "$work/$mod"; done
+/usr/bin/xcrun swiftc -O "$base/adspower-vision.swift" -o "$work/adspower-vision" || fail "Confira as ferramentas Swift do Mac. A versão anterior foi preservada."
+chmod 700 "$work/adspower-vision"
 "$node" -e '
   const [Label, script] = process.argv.slice(1);
   console.log(JSON.stringify({
@@ -63,6 +65,7 @@ for mod in "${connectorModules[@]}"; do install -m 600 "$base/$mod" "$work/$mod"
   }))' "$label" "$script" | plutil -convert xml1 -o "$work/$label.plist" -
 plutil -lint -s "$work/$label.plist"
 if loaded; then launchctl bootout "$domain/$label"; fi
+mv "$work/adspower-vision" "$support/adspower-vision"
 for mod in "${connectorModules[@]}"; do mv "$work/$mod" "$support/$mod"; done
 if [[ -f "$legacy" ]]; then unlink "$legacy"; fi
 mv "$work/$label.plist" "$plist"

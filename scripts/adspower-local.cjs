@@ -3,13 +3,25 @@
 // ADSPOWER_API_KEY é opcional e fica somente no Mac. Ctrl+C encerra o conector.
 /* eslint-disable @typescript-eslint/no-require-imports -- Script CommonJS autônomo do Node 24. */
 const http = require("node:http");
+const fs = require("node:fs");
+const path = require("node:path");
+// Só o último passo local. Não gravar conta, URL, texto da página ou chaves.
+function recordStep(step) {
+  if (require.main !== module || !/^[a-zA-Z0-9_-]{1,64}$/.test(step)) return;
+  try {
+    const temp = path.join(__dirname, ".ads-step-" + process.pid);
+    fs.writeFileSync(temp, step + "\n", { mode: 0o600, flag: "wx" });
+    fs.renameSync(temp, path.join(__dirname, "ads-ultima-etapa.txt"));
+  } catch { /* Não interrompa a ordem por falha de diagnóstico. */ }
+}
 const { setTimeout: wait } = require("node:timers/promises");
 const { buttonsUI } = require("./adspower-buttons.cjs");
+const { visualClick } = require("./adspower-visual.cjs");
 const validToken = value => typeof value === "string" && /^[\w-]{43}$/.test(value) &&
   Buffer.from(value, "base64url").toString("base64url") === value;
 const record = value => !!value && typeof value === "object" && !Array.isArray(value);
 const failureCodes = new Set([
-  "ACCOUNT", "GOALS", "SITE", "PURCHASE", "PAGEVIEW", "PAGEVIEW_TAG", "EASEFY", "CAMPAIGN",
+  "ACCOUNT", "GOALS", "SITE", "PURCHASE", "PAGEVIEW", "PAGEVIEW_LOCKED", "PAGEVIEW_TAG", "EASEFY", "CAMPAIGN",
   "COUNTRY", "BUDGET", "VIDEO", "LOGO", "COPY", "REVIEW", "PUBLISH", "ACTIVATE",
 ]);
 const failureCode = value => failureCodes.has(value) ? value : "CAMPAIGN";
@@ -262,7 +274,8 @@ function createConnector(args, { apiKey, request = fetch, Socket = WebSocket, sl
       if (done || !record(data) || Object.keys(data).some(k => ["action","ticket","runToken","profileNo","cardId","customerId","orderId"].includes(k)) ||
           !["buttonsProgress", "buttonsGoals", "failed", "finish"].includes(action) ||
           (finishing && action !== "failed") ||
-          (activationId && action !== "failed" && (action !== "finish" || data.campaignId !== activationId))) throw uncertain;
+          (activationId && action !== "failed" && !(action === "finish" && data.campaignId === activationId) &&
+            !(action === "buttonsProgress" && data.step === "ACTIVATE" && Object.keys(data).length === 1))) throw uncertain;
       if (action === "buttonsProgress" && failureCodes.has(data.step)) currentStep = data.step;
       if (action === "failed") {
         if (reporting) throw uncertain;
@@ -285,15 +298,28 @@ function createConnector(args, { apiKey, request = fetch, Socket = WebSocket, sl
       } else if (action === "finish" || action === "failed") done = true;
       return reply;
     };
+    let clicks = 0, scans = 0, imageClicks = 0;
+    ui.onVisualAction = mode => { if (mode === "vision") imageClicks++; };
+    ui.trace = step => recordStep(step + "-visao-" + imageClicks + "-" + clicks + "-" + scans);
+    if (require.main === module && process.platform === "darwin") {
+      ui.visualClick = async request => {
+        scans++;
+        const clicked = await visualClick(ui, command, request);
+        if (clicked) clicks++;
+        return clicked;
+      };
+    }
     ui.progress = step => post("buttonsProgress", { step });
     ui.onPending = async () => {
       if (!currentStep || finishing || done || reporting) return false;
+      await ui.inspectStep?.();
       if (!activationId) await post("buttonsProgress", {step: currentStep, waiting: true});
       return true;
     };
     try {
       await ui.check();
       await runButtons(ui, start, post);
+      ui.trace("completed");
     } catch (error) {
       if (done) return;
       if (reporting) throw uncertain;

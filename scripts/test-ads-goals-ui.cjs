@@ -50,13 +50,13 @@ function fixture(options = {}) {
   function allGoals() {
     if (settling) return show("conversions", heading("Resumo") + button("all", "Ver todas as ações de conversão") +
       button("create", "Criar ação de conversão"));
-    const lead = 'Padrão da conta Lead telefônico Campanhas 1 de 1 campanhas Principais ações de conversão 1 Status Aviso Requer atenção Editar meta';
+    const lead = (options.mixed ? "call " : "") + 'Padrão da conta Lead telefônico Campanhas 1 de 1 campanhas Principais ações de conversão 1 Status Aviso Requer atenção Editar meta';
     const phone = (options.sticky ? '<div role="heading" aria-label="' + lead + '">call</div>' : '<h2>' + lead + '</h2>') +
-      button("editGoal", "Editar configurações da meta") + button("panel", "Mostrar painel");
+      (options.compact ? button("editGoal", "Editar meta") : button("editGoal", "Editar configurações da meta") + button("panel", "Mostrar painel"));
     const site = goals.map(g => "<h2>" + g.category + " Principais ações de conversão 1</h2>" + button("panel", "Mostrar painel")).join("");
     show("conversions", heading("Resumo") + "<h2>Vendas</h2><h2>Leads</h2><span>Todas as suas metas</span>" + button("all", "Ver todas as ações de conversão") +
       button("create", "<span>add</span>Criar ação de conversão") + button("wrong", "Adicionar meta") +
-      "<h2>Otimização do ciclo de vida do cliente</h2>" + button("configure", "Configurar") +
+      (options.compact ? "" : "<h2>Otimização do ciclo de vida do cliente</h2>" + button("configure", "Configurar")) +
       (options.direct ? phone + site + (options.extraGoal || "") : "") + "<h2>Metas personalizadas</h2>");
   }
   function allActions() {
@@ -68,11 +68,12 @@ function fixture(options = {}) {
         '<button aria-label="Status: ' + (options.filter || "Todos") + '">filter_list</button></div></div></div>' +
         button("filter", "Adicionar filtro");
       const size = goals.length + 1;
-      const grid = '<particle-table><div role="grid"><div role="row"><div role="columnheader">Ação de conversão</div>' +
+      const grid = (options.mixed ? '<div role="table"><div role="row"><div role="cell"><button role="checkbox" aria-label="Selecionar todas as linhas"></button></div>' :
+        '<particle-table><div role="grid"><div role="row">') + '<div role="columnheader">Ação de conversão</div>' +
         '<div role="columnheader">Origem da conversão</div></div><div>Leads de chamada (Meta padrão da conta)</div>' +
         cells(["Selecionar linha", "ativado", "AI-qualified call leads", "Chamadas a partir de anúncios", "Conversões pendentes", "Principal", "Todas", "30 dias", "Sim", "0,00", "0,00"]) +
         actions + (options.unknownRow || "") + '<div role="row" aria-label="Total: todas as ações de conversão 0,00 0,00">' +
-        '<div role="gridcell">info_outline</div></div></div></particle-table>';
+        '<div role="gridcell">info_outline</div></div></div>' + (options.mixed ? "" : "</particle-table>");
       return show("all", heading("Todas as conversões") +
         (options.delayedSummary ? '<nav><div data-click="summary">Resumo</div></nav>' : button("summary", "Resumo")) +
         '<material-fab data-click="wrong" aria-label="Nova conversão">add</material-fab>' + filters + grid +
@@ -83,14 +84,16 @@ function fixture(options = {}) {
       "<div>Leads de chamadas telefônicas</div>" + cells(["Selecionar linha", "ativado", "AI-qualified call leads", "Chamadas a partir de anúncios", "Conversões pendentes", "Principal", "Todas"]) +
       actions + cells(["Total: todas as ações de conversão", "0,00"]) + "</div>");
   }
-  function tagPanel() {
-    show("sources", '<div role="dialog">' + heading("Medir conversões no seu site") +
+  function tagPanel(loading = false) {
+    const label = options.iconBox ? ' aria-label="1"' : options.tagLabel ? ' aria-label="Conectar usando a tag do Google"' : "";
+    const box = '<div role="checkbox" aria-checked="' + google + '" data-click="google"' + label + '></div>';
+    show("sources", (options.drawer ? '<div role="checkbox" aria-checked="true" data-click="unrelated">Conversões em um site</div><div class="panel">' : '<div role="dialog">') + heading("Medir conversões no seu site") + (options.splitTag ? "<section>" : "") +
       '<input type="url" aria-label="URL da página da Web" value="' + host + '">' +
-      '<p>Conectar usando a tag do Google</p><p>Tag do Google</p>' +
+      (options.splitTag ? '<p>Conectar usando a tag do Google</p></section><main><strong>Tag do Google</strong>' : '<p>Conectar usando a tag do Google</p><p>Tag do Google</p>') +
       button("info", "Escolha a tag do Google para criar conversões no Google Ads ou no Google Tag Manager") +
-      '<div role="checkbox" aria-checked="' + google + '" data-click="google"></div>' +
+      (loading ? "" : box) +
       (options.conflict ? '<div role="checkbox" aria-checked="false"></div>' : "") +
-      button("sourceDone", "Concluído") + button("cancel", "Cancelar") + '</div>' +
+      (options.splitTag ? "</main>" : "") + button("sourceDone", "Concluído") + button("cancel", "Cancelar") + '</div>' +
       '<div role="checkbox" aria-checked="false" data-click="unrelated"></div>');
   }
   function sources(popup = false) {
@@ -108,16 +111,16 @@ function fixture(options = {}) {
       box("offline", "Conversões off-line", false) + button("categories", "Salvar e continuar"));
   }
   const detail = () => show("detail", heading(selected.name) + "<p>" + selected.category + " · Site · " + selected.role + "</p>" +
-    button("edit", "Editar configurações") + button("setup", "Configuração da tag") + button("summary", "Resumo"));
+    button("edit", "Editar configurações") + button("setup", options.sourceDetails ? "Mostrar configuração de Minha conta" : "Configuração da tag") + button("summary", "Resumo"));
   const radio = (choice, checked) => '<button role="radio" data-click="' + choice + '" aria-checked="' +
     (choice === checked) + '">' + choice + "</button>";
   function categoryList(expanded = false) {
     if (!options.real)
       return show("create", heading("Escolha uma categoria") + button("Compra", "Compra") + button("Visualização", "Visualização de página"));
-    const buy = button("Compra", "<span>Compra</span> Quando alguém efetua uma compra ou conclui o processo de finalização da compra");
-    const view = button("Visualização", "<span>Visualização de página</span> Quando alguém visualiza uma página importante");
+    const buy = options.material ? button("Compra", 'shopping_cart<div>Compra</div><div>Quando alguém efetua uma compra ou conclui o processo de finalização da compra</div>') : button("Compra", "<span>Compra</span> Quando alguém efetua uma compra ou conclui o processo de finalização da compra");
+    const view = options.material ? button("Visualização", 'visibility<div>Visualização de página</div><div>Quando alguém visualiza uma página importante</div>') : button("Visualização", "<span>Visualização de página</span> Quando alguém visualiza uma página importante");
     return show("create", heading("Agrupe suas conversões") + "<p>Escolha uma categoria para criar ações de conversão</p>" +
-      buy + (expanded ? view : button("expand", "Ver tudo")));
+      buy + (options.material ? button("wrong", "<div>Iniciar finalização de compra</div><div>Quando alguém inicia...</div>") : "") + (expanded ? view : button("expand", "Ver tudo")));
   }
   function eventPage(state) {
     const header = heading("Criar e medir conversões") + "<span>" + category.category + "</span>";
@@ -129,20 +132,36 @@ function fixture(options = {}) {
       button("new", "Criar conversão") + button("another", "Adicionar outra categoria");
     if (done || state === "closed") return show("create", background);
     const manual = '<button role="radio" aria-checked="' + (state !== "modal") +
-      '" data-click="manual">Manualmente com código Instale o código no seu site para medir a conversão</button>';
+      '" data-click="manual">' + (options.radioIcon ? 'radio_button_unchecked<div>Manualmente com código</div><div>Instale o código no seu site para medir a conversão</div>' : 'Manualmente com código Instale o código no seu site para medir a conversão') + '</button>';
     const auto = '<button role="radio" aria-checked="false" data-click="auto">Automaticamente sem código ...</button>';
     const settings = ["settings", "fields"].includes(state) ? button("settings", "Configurações de conversão") : "";
     const optimize = (key, caption, disabled) => '<button role="radio" data-click="' + key + '" aria-checked="' + (role === key) +
-      '"' + (disabled ? ' disabled' : '') + '>' + caption + '</button>';
+      '"' + (disabled ? ' disabled' : '') + '>' + (options.radioIcon ? 'radio_button_checked<span>' + caption + '</span>' : caption) + '</button>';
     const config = button("expandRole", "Painel Otimização de ações") + (expanded
       ? optimize("Principal", "Ação primária utilizada para otimização de lances", false) +
         optimize("Secundária", "Ação secundária não utilizada para otimização de lances", category === purchase || options.locked)
       : "");
     const fields = state === "fields" ? input("Nome da conversão: insira um nome para a conversão.") + config +
-      radio("Todas", role) + radio("Uma", role) : "";
+      (options.valuePanel ? radio("Tag do Google", "") : "") + radio("Todas", role) + radio("Uma", role) : "";
     const panel = '<div role="dialog">' + heading("Criar uma conversão") + manual + auto + settings + fields +
       button(state === "fields" ? "confirm" : "premature", "Concluído") + button("cancel", "Cancelar") + '</div>';
     return show("create", background + panel);
+  }
+  function receipt(offer) {
+    const title = "Ativar as conversões otimizadas";
+    const box = '<div role="checkbox" aria-checked="' + (offer !== "unchecked") + '" data-click="decline">' +
+      (options.adjacent ? "" : title) + '</div>';
+    const option = options.adjacent ? '<div>' + box + '<span>' + title + '</span></div>' : box;
+    const agree = offer === "checked" || options.keepAgreement;
+    show("create", heading("Quase pronto. Você criou 1 ação de conversão") +
+      "<h2>" + category.category + "</h2>" + (options.noBadge ? "" : "<span>Novo</span>") +
+      "<p>Medida por 1 nova ação de conversão</p>" +
+      "<table><tr><th>Meta de conversão</th><th>Nome da conversão</th></tr><tr><td>" +
+      category.category + "</td><td>" + (options.wrongName || name) + "</td></tr></table>" +
+      button("snippet", "Ver snippet de evento") +
+      (offer === "absent" ? "" : option) + (options.duplicateOffer ? option : "") +
+      (options.active ? "<p>As conversões otimizadas já estão ativadas</p>" : "") +
+      (agree ? button("agree", "Concordar e concluir") : button("finish", "Finalizar")));
   }
   function click(op) {
     events.push(op);
@@ -161,12 +180,13 @@ function fixture(options = {}) {
       case "sourceDone":
         if (!google) throw Error("Nenhuma tag");
         website = true;
+        if (options.restorePhones) phones = true;
         if (options.slow) { pending = sources; return; }
         return sources();
       case "setup":
         if (selected.id !== pageView.id) throw Error("Não abrir a configuração da Compra");
         return show("tag", heading(selected.name) +
-        button("tag", options.snippet ? "Instalar a tag por conta própria" : "Usar o Gerenciador de tags do Google"));
+        button("tag", options.snippet ? "Instalar a tag por conta própria" : options.sourceDetails ? "Usar o Google Tag Manager" : "Usar o Gerenciador de tags do Google"));
       case "tag": return show("tag", heading(selected.name) +
         (options.snippet ? "<pre>gtag('event', 'conversion', {'send_to': 'AW-10987654321/AB_cd-01'});</pre>"
           : "<p>ID de conversão</p><span>10987654321</span><p>Rótulo de conversão</p><span>AB_cd-01</span>" +
@@ -187,7 +207,15 @@ function fixture(options = {}) {
         return;
       case "save": selected.role = role; return detail();
       case "create":
-        if (options.real) { phones = true; website = false; return sources(true); }
+        if (options.real) {
+          phones = true;
+          website = false;
+          if (options.partialSources) {
+            pending = () => sources(true);
+            return show("sources", button("premature", "Salvar e continuar"));
+          }
+          return sources(true);
+        }
         if (options.sourceSetup) return show("create", heading("Conversões em um site") + button("editSource", "Editar fontes de dados"));
         if (options.preconfigured) return show("create", heading(options.preconfigured) + button("categories", "Continuar"));
         return show("create", heading("Conversões em um site") + input("Domínio do site") + button("verify", "Verificar"));
@@ -225,8 +253,17 @@ function fixture(options = {}) {
         return show("create", heading(category.category) + input("Nome da conversão") + radio("Principal", role) + radio("Secundária", role) +
           (options.sourceSetup ? radio("Todas", role) + radio("Uma", role) : "") + button("confirm", "Concluído"));
       case "confirm": return options.real ? eventPage("ready") : show("create", heading(name) + "<p>" + role + "</p>" + button("createSave", "Salvar e continuar"));
+      case "decline":
+        if (options.delayDecline) {
+          pending = () => receipt("unchecked");
+          return;
+        }
+        if (!options.stuck) return receipt("unchecked");
+        return;
+      case "finish": return allActions();
       case "createSave":
         if (!options.lostSave) goals.push({ ...category, name, role });
+        if (options.offer) return receipt(options.offer);
         if (options.finish) return show("guide", heading("Resumo e próximas etapas") + button("summary", "Concluir"));
         return options.real ? allActions() : summary();
       default:
@@ -266,7 +303,13 @@ function fixture(options = {}) {
     },
     sleep: async ms => {
       if (screen === "conversions" && settling && ms === 500 && --settling === 0) allGoals();
-      if (screen === "verifying" && ms === 500 && --waits <= 0) tagPanel();
+      if (screen === "verifying" && ms === 500 && --waits <= 0) {
+        tagPanel(options.delayedTag);
+        if (options.delayedTag) pending = tagPanel;
+      } else if (ms === 500 && pending === tagPanel) {
+        pending();
+        pending = null;
+      }
     },
   };
   return { events, goals, ui, urls, progress };
@@ -433,6 +476,32 @@ test("a verificação acima de 150s sinaliza progresso a cada minuto antes de co
   assert.equal(f.events.filter(k => k === "expandRole").length, 1);
 });
 
+test("as linhas de agrupamento de chamadas e espaçamento não contam como ações", async () => {
+  for (const unknownRow of ['<div class="particle-table-row">Leads de chamada (Meta padrão da conta)</div>', '<div role="row"></div>']) {
+    const f = fixture({real:true, goals:[], filterGrid:true, mixed:true, unknownRow});
+    assert.deepEqual(await ensureGoals(f.ui, plan), saved);
+    assert.equal(f.events.filter(x => x === "create").length, 2);
+  }
+});
+
+test("Resumo compacto sem painel de ciclo de vida reconhece só o grupo de chamadas", async () => {
+  for (const extraGoal of ["", "<h2>Outra ação de conversão</h2>"]) {
+    const f = fixture({real:true, goals:[], direct:true, compact:true, filterGrid:true, mixed:true, extraGoal});
+    assert.deepEqual(await ensureGoals(f.ui, plan), saved);
+    assert.equal(f.events[1], extraGoal ? "all" : "create");
+  }
+});
+
+test("Resumo com ícone, linha de seleção e cabeçalho misto na tabela real", async () => {
+  for (const direct of [true, false]) {
+    const f = fixture({real:true, goals:[], direct, filterGrid:true, mixed:true});
+    assert.deepEqual(await ensureGoals(f.ui,plan),saved);
+    assert.equal(f.events[1], direct ? "create" : "all");
+    assert.equal(f.events.filter(x => x === "create").length,2);
+    assert.ok(!f.events.includes("wrong"));
+  }
+});
+
 test("Todas as conversões separa a tabela de filtros da grade com uma chamada e lê a página 1 - 1 de 1", async () => {
   const f = fixture({ real: true, goals: [], filterGrid: true });
   assert.deepEqual(await ensureGoals(f.ui, plan), saved);
@@ -488,4 +557,142 @@ test("aguarda os painéis do Resumo e pode retornar pelo texto do menu lateral",
   assert.deepEqual(await ensureGoals(f.ui, plan), saved);
   assert.deepEqual(f.events.slice(0, 3), ["goals", "create", "later"]);
   assert.ok(f.events.includes("summary"));
+});
+
+test("fontes parciais aguardam o site sem acionar Salvar e continuar antes da hora", async () => {
+  const f = fixture({ real: true, goals: [purchase], partialSources: true });
+  assert.deepEqual(await ensureGoals(f.ui, plan), saved);
+  assert.deepEqual(f.urls, [plan.url]);
+  assert.ok(!f.events.includes("premature"));
+  assert.equal(f.events.filter(k => k === "createSave").length, 1);
+});
+
+test("a opção Tag do Google no bloco Valor não reinicia a leitura das fontes", async () => {
+  const f = fixture({real:true, goals:[], autoDialog:true, valuePanel:true});
+  assert.deepEqual(await ensureGoals(f.ui, plan), saved);
+  assert.equal(f.events.filter(k=>k==="verify").length,2);
+  assert.ok(!f.events.includes("Tag do Google"));
+});
+
+test("lê os rótulos internos de opções sem tocar na alternativa automática", async () => {
+  const f = fixture({ real:true, goals:[], autoDialog:true, material:true, radioIcon:true });
+  assert.deepEqual(await ensureGoals(f.ui, plan), saved);
+  assert.deepEqual(f.events.filter(k => ["manual","auto","confirm","createSave"].includes(k)), ["manual","confirm","createSave","manual","confirm","createSave"]);
+});
+test("categorias com ícones do Material e descrições em blocos escolhem Compra e não início de checkout", async () => {
+  const f = fixture({ real:true, goals:[], material:true });
+  assert.deepEqual(await ensureGoals(f.ui, plan), saved);
+  assert.deepEqual(f.events.filter(k => ["Compra","Visualização","expand","wrong"].includes(k)), ["Compra","expand","Visualização"]);
+});
+
+test("opção de tag em bloco irmão do título permite continuar após a verificação", async () => {
+  const f = fixture({ real:true, goals:[purchase], splitTag:true, iconBox:true });
+  assert.deepEqual(await ensureGoals(f.ui, plan), saved);
+  assert.equal(f.events.filter(k => k === "sourceDone").length, 1);
+});
+
+test("caixa de seleção com ícone marcado usa a legenda Tag do Google só quando é única", async () => {
+  const f = fixture({ real:true, goals:[purchase], drawer:true, iconBox:true });
+  assert.deepEqual(await ensureGoals(f.ui, plan), saved);
+  const ambiguous = fixture({ real:true, goals:[purchase], drawer:true, conflict:true, iconBox:true });
+  await assert.rejects(ensureGoals(ambiguous.ui, plan));
+  assert.ok(!ambiguous.events.includes("sourceDone"));
+});
+
+test("painel sem role de diálogo exclui as fontes de dados que ficam ao fundo", async () => {
+  const f = fixture({ real: true, goals: [purchase], drawer: true });
+  assert.deepEqual(await ensureGoals(f.ui, plan), saved);
+  assert.ok(!f.events.includes("unrelated"));
+  assert.equal(f.events.filter(k => k === "sourceDone").length, 1);
+});
+
+test("caixa da tag que chega depois do título é selecionada sem repetir a verificação do site", async () => {
+  for (const tagLabel of [false, true]) {
+    const f = fixture({ real: true, goals: [purchase], delayedTag: true, tagLabel });
+    assert.deepEqual(await ensureGoals(f.ui, plan), saved);
+    assert.deepEqual(f.events.filter(k => ["verify", "google", "unrelated", "sourceDone"].includes(k)),
+      ["verify", "google", "sourceDone"]);
+  }
+});
+
+test("chamadas reativadas ao fechar a fonte são desmarcadas antes de salvar apenas o site", async () => {
+  const f = fixture({ real: true, goals: [purchase], restorePhones: true });
+  assert.deepEqual(await ensureGoals(f.ui, plan), saved);
+  assert.deepEqual(f.events.filter(k => ["phones", "verify", "sourceDone", "categories", "createSave"].includes(k)),
+    ["phones", "verify", "sourceDone", "phones", "categories", "createSave"]);
+  assert.deepEqual(f.goals, [purchase, pageView]);
+});
+
+test("recibo de conversão nova recusa a oferta uma só vez e aguarda Finalizar", async () => {
+  const f = fixture({ real: true, goals: [], offer: "checked", delayDecline: true, adjacent: true });
+  assert.deepEqual(await ensureGoals(f.ui, plan), saved);
+  assert.deepEqual(f.events.filter(k => ["createSave", "agree", "snippet", "decline", "finish"].includes(k)),
+    ["createSave", "decline", "finish", "createSave", "decline", "finish"]);
+  assert.deepEqual(f.goals, [purchase, pageView]);
+});
+
+test("recibo de conversão sem oferta ou com a caixa já desmarcada apenas finaliza", async () => {
+  for (const offer of ["absent", "unchecked"]) {
+    const f = fixture({ real: true, goals: [purchase], offer });
+    assert.deepEqual(await ensureGoals(f.ui, plan), saved);
+    assert.deepEqual(f.events.filter(k => ["agree", "decline", "finish"].includes(k)), ["finish"]);
+  }
+});
+
+test("recibo de conversão divergente, preferência ativa ou caixa ambígua não altera a conta", async () => {
+  for (const extra of [
+    { wrongName: purchase.name }, { noBadge: true }, { active: true }, { duplicateOffer: true },
+    { offer: "absent", wrongName: purchase.name }, { offer: "unchecked", keepAgreement: true },
+  ]) {
+    const f = fixture({ real: true, goals: [purchase], offer: "checked", ...extra });
+    await assert.rejects(ensureGoals(f.ui, plan));
+    assert.equal(f.events.filter(k => k === "createSave").length, 1);
+    assert.ok(!f.events.some(k => ["decline", "finish", "agree"].includes(k)));
+  }
+});
+
+test("recibo de conversão com aceite persistente não repete cliques nem aceita os termos", async () => {
+  for (const extra of [{ stuck: true }, { keepAgreement: true }]) {
+    const f = fixture({ real: true, goals: [purchase], offer: "checked", ...extra });
+    await assert.rejects(ensureGoals(f.ui, plan));
+    assert.deepEqual(f.events.filter(k => ["createSave", "agree", "decline", "finish"].includes(k)),
+      ["createSave", "decline"]);
+  }
+});
+
+test("PageView bloqueada não salva como primária nem abre as tags", async () => {
+  const f = fixture({real:true,goals:[purchase],locked:true});
+  await assert.rejects(ensureGoals(f.ui,plan), {code:"PAGEVIEW_LOCKED"});
+  assert.ok(!f.events.some(k=>["confirm","createSave","setup","tag"].includes(k)));
+});
+
+test("Fontes de dados abre a configuração somente de PageView", async () => {
+  const f=fixture({real:true,sourceDetails:true});
+  assert.deepEqual(await ensureGoals(f.ui, plan),saved);
+  assert.equal(f.events.filter(k=>k==="setup").length,1);
+});
+
+test("usa leitura da imagem nas etapas de navegação e continua pelo rótulo se for inconclusiva", async () => {
+  const f=fixture({real:true, goals:[], filterGrid:true, autoDialog:true});
+  const seen=[];
+  f.ui.visualClick=async request=>{
+    assert.equal(request.scope,"goals");
+    seen.push(request.labels[0]);
+    return false;
+  };
+  assert.deepEqual(await ensureGoals(f.ui, plan),saved);
+  for (const name of ["Metas","Criar ação de conversão","Compra","Visualização de página","Manualmente com código","Onerundred - Compra"])
+    assert.ok(seen.includes(name), name);
+  assert.ok(!seen.some(v=>/concluir|salvar|aceitar|concordar|ativar/i.test(v)));
+  assert.equal(f.events.filter(v=>v==="createSave").length,2);
+});
+
+test("se o clique visual não for confirmado, nunca repete no botão por código", async () => {
+  const f=fixture({real:true, goals:[]});
+  f.ui.visualClick=async request=>{
+    if (request.labels.includes("Criar ação de conversão")) throw Error("clique incerto");
+    return false;
+  };
+  await assert.rejects(ensureGoals(f.ui,plan));
+  assert.ok(!f.events.includes("create"));
 });
