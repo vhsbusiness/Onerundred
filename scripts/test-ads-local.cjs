@@ -42,8 +42,8 @@ function setup(args = allowed, opts = {}) {
       if (id === 1) result = { targetId: "created-tab" };
       else if (id === 2) result = { sessionId: "new-session" };
       else {
-        const value = opts.evaluate ? opts.evaluate(params.expression, id) : "0123456789";
-        result = { result: { value } };
+        const value = opts.evaluate ? opts.evaluate(params.expression, id, command) : "0123456789";
+        result = value?.result ? value : { result: { value } };
       }
       queueMicrotask(() => {
         this.onmessage?.({ data: JSON.stringify({ id: -1, result: {} }) });
@@ -352,4 +352,197 @@ test("o modo por ordem restringe origem, número, destino e conta antes de abrir
   assert.equal(c.calls.length, 0);
   assert.equal((await c.send({ body: '{"profileNo":"115"}' })).status, 502);
   assert.equal(c.sockets.length, 0);
+});
+
+const order = {
+  profileNo: "114", customerId: "0123456789", cardId: "ads-test-123",
+  ticket: Buffer.alloc(32, 3).toString("base64url"),
+};
+const execution = { url: "/execute", body: JSON.stringify(order) };
+const serverCode = '// Onerundred · Google Ads\nfunction main() { let safe = "*/"; }\n';
+const claimed = { profileNo: order.profileNo, customerId: order.customerId, cardId: order.cardId, script: serverCode };
+const management = "https://ads.google.com/aw/bulk/scripts/management";
+
+test("/execute · só aceita a identidade exata e o bilhete da ordem em produção", async () => {
+  const c = setup();
+  for (const change of [
+    { profileNo: 114 }, { profileNo: "114,115" }, { customerId: "0123-456789" }, { customerId: 1234567890 },
+    { cardId: "abc" }, { cardId: "ads-x?" }, { cardId: "ads-" + "x".repeat(121) },
+    { script: "evil()" }, { code: "evil()" }, { url: management }, { ticket: undefined },
+    { ticket: "A".repeat(42) }, { ticket: "A".repeat(42) + "=" }, { ticket: "A".repeat(42) + "B" },
+  ]) {
+    assert.equal((await c.send({ url: "/execute", body: JSON.stringify({ ...order, ...change }) })).status, 400);
+  }
+  assert.equal((await c.send({ ...execution, headers: { origin: "https://malicious.example" } })).status, 403);
+  assert.equal((await c.send({ ...execution, headers: { "x-onerundred-local":"0" } })).status, 403);
+  assert.equal((await c.send({ ...execution, url: "/execute?other=1" })).status, 404);
+  assert.equal((await c.send({ ...execution, body: JSON.stringify({ ...order, profileNo: "115" }) })).status, 403);
+  assert.equal((await c.send({ url: "/execute", method: "OPTIONS", headers: {
+    "access-control-request-method": "POST", "access-control-request-headers": "Content-Type, X-Onerundred-Local",
+  } })).status, 204);
+  assert.equal(c.calls.length, 0);
+  const dev = setup([...allowed,"--dev"]);
+  assert.equal((await dev.send({ ...execution, headers: { origin: DEV } })).status, 403);
+  assert.equal(dev.calls.length,0);
+});
+
+test("/execute · conta errada ou ambígua não consome o bilhete nem acessa o editor", async () => {
+  for (const value of ["", "1234567890"]) {
+    const c = setup(allowed, { evaluate: () => value });
+    const res = await c.send(execution);
+    assert.equal(res.status,409);
+    assert.equal(c.calls.length,1);
+    assert.equal(c.commands[0].params.url,management);
+    assert.ok(c.sockets[0].closed);
+  }
+});
+
+test("/execute · confere a identidade do resgate, limita o código e não expõe dados no erro", async () => {
+  const refused = ["401","403","409"].map(status => new Response("private-error",{status:Number(status)}));
+  for (const response of [
+    ...refused, new Error("private-error"),
+    ...[{customerId: "9999999999"},{profileNo:"115"},{cardId:"ads-other"},{script:"evil()"},
+        {script:serverCode+"x".repeat(150001)}].map(bad=>Response.json({...claimed,...bad})),
+  ]) {
+    const c = setup(allowed,{responses:[active,response],key:"local-only"});
+    const res = await c.send(execution);
+    assert.ok(res.status>=400);
+    assert.equal(c.commands.length,3);
+    assert.equal(c.calls.length,2);
+    const request = c.calls[1];
+    assert.equal(request.url,ORIGIN+"/api/agentes/google-ads/execucao");
+    assert.equal(request.method,"POST");
+    assert.equal(request.credentials,"omit");
+    assert.equal(request.redirect,"error");
+    assert.equal(request.headers.Authorization,"Bearer "+order.ticket);
+    assert.deepEqual(JSON.parse(request.body),{action:"claim",...order});
+    assert.doesNotMatch(JSON.stringify(request),/local-only/);
+    assert.doesNotMatch(JSON.stringify(res.body),new RegExp(order.ticket+"|private-error|Onerundred · Google Ads|local-only"));
+  }
+});
+
+// Só a interface observável em uma página simulada, sem listas de perfis ou navegador reais.
+function scriptPage(options = {}) {
+  const location = new URL(management);
+  const events = [];
+  let stage = "initial", value = options.existing || "function main() {\n  \n}\n", auth = options.auth || 0;
+  const visible = { getClientRects: () => [{}], getAttribute: () => null };
+  function button(innerText, action) {
+    return { ...visible, innerText, click() { events.push(innerText); action?.(); } };
+  }
+  const editor = { ...visible, CodeMirror: {
+    getValue() { return value; },
+    setValue(text) {
+      events.push("set");
+      value = options.corrupt ? text + "edited" : text;
+      if (options.afterEdit) location.href = options.afterEdit;
+    },
+  } };
+  function controls() {
+    if (stage==="initial") return [button("Adicionar script",()=>{stage="menu";})];
+    if (stage==="menu") return [button("Novo script",()=>{
+      stage="editor";
+      location.href=options.destination || "https://ads.google.com/aw/bulk/scripts/edit";
+    })];
+    const run = button("Executar",()=>{stage="submitted";});
+    if (auth>0) {
+      events.push("waiting");
+      auth--;
+      return [button("Autorizar agora"),run];
+    }
+    return options.ambiguous ? [run,button("Run")] : [run];
+  }
+  let menu = false;
+  const avatar = {
+    ...visible,
+    getAttribute: key => key === "aria-label" ? "Conta do Google" : null,
+    click() { menu = !menu; },
+  };
+  const customers = {
+    ...visible,
+    getAttribute: key => key === "aria-label" ? "Lista de clientes" : null,
+    querySelectorAll() { return [{ ...visible, innerText: "Google\n012-345-6789" }]; },
+  };
+  const document = {
+    get title() {
+      if (options.named) return "Scripts - Cliente - Google Ads";
+      if ((options.changeAccount && stage === "editor") || (options.switchAfterEdit && events.includes("set"))) {
+        return "Script - 000-111-2222 - Google Ads";
+      }
+      return title;
+    },
+    querySelectorAll(selector) {
+      if (options.named && selector.includes('[role="listbox"]')) return menu ? [customers] : [];
+      if (options.named && selector.includes('[aria-haspopup]')) return [avatar];
+      if (selector.includes(".CodeMirror")) return stage==="editor" ? [editor] : [];
+      if (selector.includes('[role="button"]') || selector.includes('[role="menuitem"]')) return controls();
+      return [];
+    },
+  };
+  const context = { location, document, URLSearchParams };
+  let step;
+  const c = setup(orderMode,{
+    responses:[active,Response.json(claimed)],evaluate: (source, id, command) => {
+      if (command.method==="Runtime.callFunctionOn") {
+        assert.equal(command.params.objectId,"attached-editor");
+        const input=command.params.arguments?.[0]?.value;
+        const value=step(input);
+        if (options.uncertain && stage==="submitted") throw Error("private-error");
+        return {result:{value}};
+      }
+      const value=runInNewContext(source,context,{timeout:1000});
+      if (typeof value==="function") { step=value;return {result:{objectId:"attached-editor",type:"function"}}; }
+      return {result:{value}};
+    },
+  });
+  return { ...c, events, value:()=>value };
+}
+
+test("/execute · só a aba nova recebe o código oficial como texto, aguarda autorização humana e executa uma vez",async()=>{
+  const c=scriptPage({auth:3});
+  const res=await c.send(execution);
+  assert.deepEqual(res.body,{...ok,submitted:true});
+  assert.equal(c.value(),serverCode);
+  assert.deepEqual(c.events.filter(e=>e!=="waiting"),["Adicionar script","Novo script","set","Executar"]);
+  assert.ok(c.events.includes("waiting"));
+  assert.equal(c.calls.length,2);
+  assert.equal(c.sockets.length,1);
+  assert.equal(c.sockets[0].closed,true);
+  assert.equal(c.commands[0].params.url,management);
+  assert.ok(c.commands.slice(2).every(cmd=>cmd.sessionId==="new-session"));
+  assert.ok(c.commands.every(cmd=>!cmd.params.expression?.includes(serverCode)));
+  assert.doesNotMatch(JSON.stringify(c.commands),new RegExp(order.ticket));
+});
+
+test("/execute · recusa editor de outro script, troca de conta, login e falha de verificação",async()=>{
+  for (const options of [
+    {existing:"function main(){userOwned()}"}, {destination:"https://ads.google.com/aw/bulk/scripts/edit?scriptId=999"},
+    {destination:"https://accounts.google.com/"}, {destination:"https://ads.google.com.evil.test/aw/bulk/scripts/edit"},
+    {destination:"https://ads.google.com/aw/bulk/scripts/edit#scriptId=999"},
+    {afterEdit:"https://ads.google.com/aw/bulk/scripts/edit?scriptId=999"},
+    {changeAccount:true},{ambiguous:true},{corrupt:true},{auth:1000},{switchAfterEdit:true},
+  ]) {
+    const c=scriptPage(options);
+    const res=await c.send(execution);
+    assert.ok(res.status>=400,JSON.stringify(options));
+    assert.ok(!c.events.includes("Executar"));
+    assert.ok(!c.events.includes("Autorizar agora"));
+    if (options.changeAccount || options.existing || options.destination) assert.ok(!c.events.includes("set"));
+  }
+});
+
+test("/execute · se a resposta do clique se perder, não tenta executar novamente",async()=>{
+  const c=scriptPage({uncertain:true});
+  const res=await c.send(execution);
+  assert.ok(res.status>=400);
+  assert.equal(c.events.filter(v=>v==="Executar").length,1);
+  assert.equal(c.calls.length,2);
+  assert.doesNotMatch(JSON.stringify(res.body),/private-error/);
+});
+
+test("/execute · conta com nome volta a ser conferida sem retransmitir o código", async () => {
+  const c = scriptPage({ named: true });
+  assert.deepEqual((await c.send(execution)).body, { ...ok, submitted: true });
+  assert.equal(c.commands.filter(cmd => cmd.params.arguments?.[0]?.value === serverCode).length, 1);
+  assert.equal(c.events.filter(event => event === "Executar").length, 1);
 });

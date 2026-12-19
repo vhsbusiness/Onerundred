@@ -155,3 +155,13 @@ export async function easePage(order: AdsOrder, action: "create" | "publish" | "
   else if (action === "publish" || data.status !== "RASCUNHO") throw invalid();
   return { page, logo };
 }
+
+export async function installPageView(order: AdsOrder, tag: { conversionId: string; label: string }) {
+  const page = order.page;
+  if (!page || !/^[a-f0-9]{64}$/.test(page.id) || page.link !== "https://" + order.domain + "/store" ||
+      !/^[1-9]\d{0,18}$/.test(tag.conversionId) || !/^[\w-]{1,60}$/.test(tag.label)) throw invalid();
+  const input = { dominio: order.domain, idConversao: "AW-" + tag.conversionId, rotuloConversao: tag.label };
+  const data = await request("aquecimento/" + page.id + "/pageview", input);
+  if (data.id !== page.id || data.dominio !== input.dominio || data.instalado !== true ||
+      data.idConversao !== input.idConversao || data.rotuloConversao !== input.rotuloConversao) throw invalid();
+}

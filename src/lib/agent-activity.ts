@@ -22,7 +22,7 @@ const offers: Record<string, Activity> = {
 };
 
 function adsActivity(status: AgentStatus, order: AdsOrder): Activity {
-  if (status === "done") return { state: "done", stage: "Campanha criada e pausada" };
+  if (status === "done") return { state: "done", stage: order.campaign?.status === "ENABLED" ? "Campanha ativada no Google Ads" : "Campanha criada e pausada" };
   const step = Array.isArray(order.complete) && nextStep(order);
   if (!step) return { state: "issue", stage: "Conferir ordem" };
   const steps = orderSteps(order);
@@ -33,7 +33,7 @@ function adsActivity(status: AgentStatus, order: AdsOrder): Activity {
   if (status === "adsQueued") return { state: "queued", stage };
   if (order.poll === step) return { state: "external", stage };
   if (
-    status !== "ads" ||
+    status !== "ads" || order.executionError || ("run" in order && !!order.run) ||
     (step === "channel" && (order.channelBlocked || !order.channelTask)) ||
     (step === "video" && !order.mp4Ready && !order.videoId && (order.uploadPending || order.videoFailure)) ||
     (order.automatic && ["page", "dns", "publish"].includes(step))

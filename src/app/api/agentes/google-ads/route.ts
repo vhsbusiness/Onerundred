@@ -10,6 +10,8 @@ import {
   startProfileVideo,
 } from "@/lib/ads-jobs";
 import { after } from "next/server";
+import { deleteAdsOrder } from "@/lib/ads-delete";
+import { prepareRun, connectorFailed, retryPageView } from "@/lib/ads-run";
 import { addDomains, setDomainEnabled } from "@/lib/ads-domains";
 import { shortText } from "@/lib/organizer-input";
 import { readAdsVideo } from "@/lib/ads-video-store";
@@ -56,6 +58,10 @@ export const POST = withAdmin(async (user, req: Request) => {
     );
   }
   const body = await readBody(req, 32 * 1024);
+  if (body.action === "deleteOrder") return json(await deleteAdsOrder(user.id, body));
+  if (body.action === "retryPageView") return json(await retryPageView(user.id, body));
+  if (body.action === "prepareRun") return json(await prepareRun(user.id, body));
+  if (body.action === "connectorFailed") return json(await connectorFailed(user.id, body));
   if (body.action === "addDomains") {
     if (body.prefix !== undefined || body.host !== undefined)
       throw new ApiError(400, "O agente sorteia o prefixo ao reservar a página.");

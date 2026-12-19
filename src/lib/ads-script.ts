@@ -1,6 +1,8 @@
 // Gera texto para o editor oficial do Google Ads. A autorização ocorre na conta do anunciante.
 // https://developers.google.com/google-ads/scripts/docs/concepts/mutate
 import "server-only";
+import { createHash } from "node:crypto";
+import { activationScript } from "./ads-activate";
 import { videoCampaign } from "./ads-copy";
 import { crc32 } from "node:zlib";
 import type { AdsOrder } from "./ads-types";
@@ -45,11 +47,10 @@ export function pngData(logo?: string) {
   throw invalidLogo();
 }
 
-function campaignData(order: AdsOrder, logo?: string) {
+function campaignData(order: AdsOrder, logo?: string, both = false) {
   const { customerId, product, business, country, title, description, videoId, domain, page } = order;
   if (
-    !order.complete.includes("goals") ||
-    !order.complete.includes("billing") ||
+    (!both && (!order.complete.includes("goals") || !order.complete.includes("billing"))) ||
     !text(product, 80) ||
     !text(business, 25) ||
     !text(title, 40) ||
@@ -71,9 +72,9 @@ function campaignData(order: AdsOrder, logo?: string) {
     if (typeof id !== "string" || !/^[1-9]\d{0,18}$/.test(id)) throw invalid();
     return id;
   };
-  const purchase = goalId(order.purchase),
-    pageView = goalId(order.pageView);
-  if (purchase === pageView) throw invalid();
+  const purchase = both ? undefined : goalId(order.purchase),
+    pageView = both ? undefined : goalId(order.pageView);
+  if (!both && purchase === pageView) throw invalid();
   if (!logo) throw invalidLogo();
   const image = pngData(logo);
   return {
@@ -90,13 +91,16 @@ function campaignData(order: AdsOrder, logo?: string) {
 }
 
 // Trechos fixos. Nunca interpolar texto do cartão em uma expressão JavaScript ou consulta GAQL.
-const common = String.raw`
+const accountCheck = String.raw`
   const preview = AdsApp.getExecutionInfo().isPreview();
   const account = AdsApp.currentAccount();
   if (account.getCustomerId().replace(/-/g, "") !== plan.customerId || account.getCurrencyCode() !== "BRL")
     throw Error("Abra a conta de anunciante em BRL indicada na ordem.");
   const base = "customers/" + plan.customerId;
 
+`;
+
+const common = String.raw`
   function rows(query) {
     const it = AdsApp.search(query, {apiVersion: "v26"});
     const result = [];
@@ -115,6 +119,7 @@ const common = String.raw`
   }
 
   const customers = rows("SELECT customer.id, customer.status, customer.currency_code, customer.manager, " +
+    "customer.conversion_tracking_setting.conversion_tracking_id, " +
     "customer.conversion_tracking_setting.google_ads_conversion_customer FROM customer LIMIT 1");
   const c = customers.length === 1 && customers[0].customer;
   if (!c || String(c.id) !== plan.customerId || c.manager !== false || c.status !== "ENABLED" ||
@@ -235,7 +240,7 @@ const receipt = String.raw`
   }
 }`;
 
-export function buildAdsScript(order: AdsOrder, action: "goals" | "campaign", logo?: string): string {
+function validateOrder(order: AdsOrder) {
   if (
     !order ||
     typeof order.id !== "string" ||
@@ -243,10 +248,14 @@ export function buildAdsScript(order: AdsOrder, action: "goals" | "campaign", lo
     typeof order.customerId !== "string" ||
     !/^\d{10}$/.test(order.customerId) ||
     !Array.isArray(order.complete) ||
-    !order.complete.includes("video") ||
-    (action !== "goals" && action !== "campaign")
+    !order.complete.includes("video")
   )
     throw invalid();
+}
+
+export function buildAdsScript(order: AdsOrder, action: "goals" | "campaign", logo?: string): string {
+  validateOrder(order);
+  if (action !== "goals" && action !== "campaign") throw invalid();
   const data = {
     orderId: order.id,
     customerId: order.customerId,
@@ -261,8 +270,231 @@ export function buildAdsScript(order: AdsOrder, action: "goals" | "campaign", lo
     "// Use a conta indicada. O modo de visualização não grava nem emite comprovante.",
     "function main() {",
     "  const plan = " + JSON.stringify(data) + ";",
+    accountCheck,
     common,
     action === "goals" ? goalsScript : campaignScript,
     receipt,
   ].join("\n");
+}
+
+function validateAutomaticOrder(order: AdsOrder) {
+  validateOrder(order);
+  if (typeof order.profileNo !== "string" || !/^[1-9]\d{0,9}$/.test(order.profileNo)) throw invalid();
+}
+
+// Somente o servidor monta os dados após validar o ticket e o vínculo da ordem.
+// No lote conjunto, as metas ainda não existem. Os IDs vêm da releitura da conta.
+export function automaticCampaignPlan(order: AdsOrder, logo: string) {
+  validateAutomaticOrder(order);
+  return campaignData(order, logo, !order.complete.includes("goals"));
+}
+
+const automaticStart = String.raw`
+  if (preview !== false) return;
+  function post(action, token, data) {
+    try {
+      const response = UrlFetchApp.fetch("https://app.onerundred.com/api/agentes/google-ads/execucao", {
+        method:"post", contentType:"application/json", headers:{Authorization:"Bearer " + token},
+        payload:JSON.stringify({...binding, action, ...data}),
+        followRedirects:false, muteHttpExceptions:true, validateHttpsCertificates:true
+      });
+      const code = response.getResponseCode();
+      if (code >= 200 && code < 300) {
+        const body = response.getContentText();
+        if (body.length <= 7000000) {
+          const value = JSON.parse(body);
+          if (value && typeof value === "object" && !Array.isArray(value)) return value;
+        }
+      }
+    } catch (_) {}
+    throw Error("Resposta não confirmada pelo Onerundred. Confira o cartão antes de tentar novamente.");
+  }
+  const start = post("start", ticket, {ticket});
+  const {runToken, stage} = start;
+  if (start.orderId !== binding.cardId || start.customerId !== binding.customerId ||
+      start.profileNo !== binding.profileNo || typeof runToken !== "string" ||
+      !/^[\w-]{43}$/.test(runToken) || runToken === ticket)
+    throw Error("Esta sessão não corresponde à ordem do Onerundred.");
+  const result = {};
+  try {
+`;
+
+// Extrair somente dados conhecidos. A resposta não define conta, orçamento, comandos ou consultas.
+const automaticPlan = String.raw`
+    function validId(id) {
+      return typeof id === "string" && /^[1-9]\d{0,18}$/.test(id);
+    }
+    function asset(a, max) {
+      if (!a || typeof a.text !== "string" || !a.text.trim() || Array.from(a.text).length > max ||
+          /[<>\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(a.text)) throw Error();
+      return {text:a.text};
+    }
+    function assets(items, max) {
+      if (!Array.isArray(items) || items.length !== 5) throw Error();
+      return items.map(a => asset(a, max));
+    }
+    function loadPlan(p) {
+      if (!p || p.customerId !== undefined || p.orderId !== undefined ||
+          p.marker !== marker || typeof p.name !== "string" || !p.name.startsWith(marker) ||
+          p.name.length > 140 || typeof p.country !== "string" || !/^[A-Z]{2}$/.test(p.country) ||
+          typeof p.videoId !== "string" || !/^[\w-]{11}$/.test(p.videoId) ||
+          typeof p.url !== "string" || p.url.length > 267 ||
+          !/^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.){2,}[a-z]{2,63}\/store$/.test(p.url) ||
+          /\.(?:local|internal|localhost)\/store$/.test(p.url)) throw Error();
+      const {businessName, headlines, longHeadlines, descriptions} = p.creative;
+      plan.creative = {
+        businessName:asset(businessName, 25), headlines:assets(headlines, 40),
+        longHeadlines:assets(longHeadlines, 90), descriptions:assets(descriptions, 90)
+      };
+      plan.marker = marker;
+      plan.name = p.name;
+      plan.country = p.country;
+      plan.videoId = p.videoId;
+      plan.url = p.url;
+      if (stage !== "both") {
+        if (!validId(p.purchase) || !validId(p.pageView) || p.purchase === p.pageView) throw Error();
+        plan.purchase = p.purchase;
+        plan.pageView = p.pageView;
+      }
+      if (stage === "activate") {
+        if (!validId(p.campaignId) || p.campaignId !== approvedCampaignId) throw Error();
+        plan.campaignId = p.campaignId;
+      } else {
+        if (typeof p.logo !== "string" || p.logo.length < 76 || p.logo.length > 6666668 ||
+            !/^iVBORw0KGgo[A-Za-z0-9+/]+=*$/.test(p.logo)) throw Error();
+        plan.logo = p.logo;
+      }
+    }
+    function receipt(r) {
+      if (r.orderId !== plan.orderId || r.customerId !== plan.customerId) throw Error();
+      if (r.action === "goals") {
+        if (!validId(r.purchase) || !validId(r.pageView) || r.purchase === r.pageView) throw Error();
+        plan.purchase = goals.purchase = r.purchase;
+        plan.pageView = goals.pageView = r.pageView;
+      } else {
+        if (!validId(r.campaignId) || (stage === "activate"
+            ? r.action !== "activate" || r.status !== "ENABLED" || r.campaignId !== plan.campaignId
+            : r.action !== "campaign" || r.status !== "PAUSED")) throw Error();
+        result.campaignId = r.campaignId;
+        result.status = r.status;
+      }
+    }
+    if ((stage === "activate") !== !!approvedCampaignId) throw Error();
+    if (stage === "goals") {
+      if (start.plan !== undefined) throw Error();
+    } else if (stage === "campaign" || stage === "both" || stage === "activate") {
+      loadPlan(start.plan);
+    } else throw Error();
+`;
+
+// https://developers.google.com/google-ads/api/reference/rpc/v26/TagSnippet
+// https://support.google.com/google-ads/answer/7548399
+// O ID da tag AW não é o ID da ação nem o do cliente. Nunca executar ou enviar o snippet.
+const pageViewTag = String.raw`
+    function readPageViewTag() {
+      if (goals.purchase !== plan.purchase || goals.pageView !== plan.pageView || !validId(plan.pageView)) throw Error();
+      const ref = base + "/conversionActions/" + plan.pageView;
+      const query = "SELECT conversion_action.resource_name, conversion_action.owner_customer, conversion_action.type, " +
+        "conversion_action.origin, conversion_action.category, conversion_action.primary_for_goal, conversion_action.status, " +
+        "conversion_action.tag_snippets FROM conversion_action WHERE conversion_action.resource_name = '" + ref +
+        "' AND conversion_action.category = 'PAGE_VIEW' AND conversion_action.status = 'ENABLED' LIMIT 2";
+      const trackingId = String(c.conversionTrackingSetting.conversionTrackingId);
+      if (!validId(trackingId)) throw Error();
+      // Somente na criação, dar tempo para o Google preencher o campo de saída. Jamais repetir mutações.
+      for (let attempt = 0; attempt < (stage === "both" ? 3 : 1); attempt++) {
+        if (attempt) Utilities.sleep(1500);
+        const matches = rows(query);
+        if (!matches.length) continue;
+        const a = matches.length === 1 && matches[0].conversionAction;
+        if (!a || a.resourceName !== ref || a.ownerCustomer !== base || a.category !== "PAGE_VIEW" ||
+            a.origin !== "WEBSITE" || a.status !== "ENABLED" || a.type !== "WEBPAGE" || a.primaryForGoal !== false)
+          throw Error();
+        const tags = (a.tagSnippets || []).filter(t => t.type === "WEBPAGE" && t.pageFormat === "HTML");
+        if (!tags.length) continue;
+        if (tags.length !== 1) throw Error();
+        const {eventSnippet, globalSiteTag} = tags[0];
+        if (!eventSnippet) continue;
+        if (typeof eventSnippet !== "string" || eventSnippet.length > 32768 ||
+            (eventSnippet.match(/["']send_to["']\s*:/g) || []).length !== 1) throw Error();
+        const target = /\bgtag\s*\(\s*["']event["']\s*,\s*["']conversion["']\s*,\s*\{[^{}]*?["']send_to["']\s*:\s*(["'])AW-([1-9]\d{0,18})\/([\w-]{1,60})\1/.exec(eventSnippet);
+        if (!target || target[2] !== trackingId) throw Error();
+        if (globalSiteTag && (globalSiteTag.match(/AW-\d+/g) || []).some(id => id !== "AW-" + trackingId))
+          throw Error();
+        return {pageViewConversionId:trackingId, pageViewLabel:target[3]};
+      }
+      throw Error();
+    }
+`;
+
+const automaticFinish = String.raw`
+    if (stage === "goals" || stage === "both") ensureGoals();
+    if (stage === "campaign" || stage === "both") {
+      Object.assign(result, readPageViewTag());
+      ensureCampaign();
+    }
+    if (stage === "activate") {
+      const tag = readPageViewTag();
+      if (tag.pageViewConversionId !== start.plan.pageViewConversionId || tag.pageViewLabel !== start.plan.pageViewLabel)
+        throw Error();
+      activateCampaign();
+    }
+    if (!plan.purchase || !plan.pageView || (stage !== "goals" && !result.campaignId)) throw Error();
+    result.purchase = plan.purchase;
+    result.pageView = plan.pageView;
+  } catch (_) {
+    try { post("failed", runToken, {runToken}); } catch (_) {}
+    throw Error("Execução interrompida. Confira as metas e a campanha no Google Ads antes de prosseguir.");
+  }
+  // A resposta pode se perder após o servidor gravar o resultado. Nunca reenviar nem desfazer.
+  if (post("finish", runToken, {runToken, ...result}).ok !== true)
+    throw Error("Confira o resultado no cartão do Onerundred.");
+}`;
+
+// Vincular o script à campanha aprovada no cartão sem levar dados da aprovação ao editor.
+function approvedCampaign(order: AdsOrder): string {
+  const { campaign, activationApproval: approval, complete } = order;
+  if (!campaign && !complete.includes("campaign") && !approval) return "";
+  if (
+    !campaign || typeof campaign.id !== "string" || !/^[1-9]\d{0,18}$/.test(campaign.id) ||
+    campaign.status !== "PAUSED" || order.activationFlow !== true || order.commercial !== true ||
+    !complete.includes("goals") || !complete.includes("billing") || !complete.includes("campaign") ||
+    complete.includes("activate") || !approval || approval.campaignId !== campaign.id ||
+    approval.dailyBudget !== 30 || typeof approval.confirmedAt !== "string" || !Number.isFinite(Date.parse(approval.confirmedAt))
+  )
+    throw invalid();
+  return campaign.id;
+}
+
+export function buildAutomaticAdsScript(order: AdsOrder, ticket: string): string {
+  validateAutomaticOrder(order);
+  if (typeof ticket !== "string" || !/^[\w-]{43}$/.test(ticket)) throw invalid();
+  const binding = { cardId: order.id, customerId: order.customerId, profileNo: order.profileNo };
+  const marker = "Onerundred-" + createHash("sha256").update(order.id).digest("hex").slice(0, 20) + "-";
+  const script = [
+    "// Onerundred · Google Ads",
+    "// Autorize no Google Ads. A visualização não grava nem consome o ticket.",
+    "function main() {",
+    "  const binding = " + JSON.stringify(binding) + ";",
+    "  const ticket = " + JSON.stringify(ticket) + ";",
+    "  const approvedCampaignId = " + JSON.stringify(approvedCampaign(order)) + ";",
+    "  const marker = " + JSON.stringify(marker) + ";",
+    "  const plan = {orderId:binding.cardId, customerId:binding.customerId};",
+    accountCheck,
+    automaticStart,
+    automaticPlan,
+    common,
+    pageViewTag,
+    "    function ensureGoals() {",
+    goalsScript,
+    "    }",
+    "    function ensureCampaign() {",
+    campaignScript,
+    "    }",
+    "    function activateCampaign() {",
+    activationScript,
+    "    }",
+    automaticFinish,
+  ].join("\n");
+  if (script.length > 150000) throw invalid();
+  return script;
 }

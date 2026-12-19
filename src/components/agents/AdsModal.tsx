@@ -21,6 +21,7 @@ import { DomainsPanel } from "./AdsDomains";
 import { ProfileVideo, downloadProfileLogo } from "./AdsVideo";
 import { Globe2, Download } from "lucide-react";
 import { openProfile, ProfileAction } from "./AdsProfile";
+import { DeleteAdsOrder } from "./DeleteAdsOrder";
 
 type Props = { initialId?: string; campaigns?: AgentOverview["tasks"]; offline?: boolean; onClose: () => void; onChanged: () => void };
 const titles = {
@@ -33,6 +34,7 @@ const titles = {
   goals: "Configurar conversões",
   billing: "Confirmar conferência",
   campaign: "Criar campanha pausada",
+  activate: "Ativar campanha",
   brief: "Preparar ordem",
 };
 const message = (err: unknown) => (err instanceof Error ? err.message : "Não foi possível salvar a ordem.");
@@ -130,8 +132,9 @@ function AutomaticNotice() {
   return (
     <p className="text-xs leading-relaxed text-ink-2">
       Ao iniciar, o agente cria e publica a página, configura o DNS e gera um vídeo após a tarefa do canal. A foto usa
-      saldo do Easefy (mínimo de US$ 1 disponível). O MP4 custa cerca de US$ 0,70 no Google Cloud. O agente prepara
-      os scripts. Você os autoriza e executa no Google Ads para configurar as conversões e criar a campanha pausada.
+      saldo do Easefy (mínimo de US$ 1 disponível). O MP4 custa cerca de US$ 0,70 no Google Cloud. O agente configura
+      as conversões e cria uma campanha comercial pausada, sem propaganda política da União Europeia. Você confirma
+      o pagamento e as tags antes de autorizar a ativação.
     </p>
   );
 }
@@ -241,9 +244,12 @@ export function AdsModal({ initialId, campaigns = [], offline, onClose, onChange
   const step = o && nextStep(o);
   const entries = o ? orderSteps(o) : [];
   const cloud = useApi && !o?.videoId;
-  const localScript = !!o?.profileNo && (step === "goals" || step === "campaign");
+  const localExecution = !!o?.profileNo && (step === "goals" || step === "campaign" || step === "activate");
+  const activation = !!o?.profileNo && !!o.campaign && step === "billing";
+  const tagError = o?.campaign?.status === "PAUSED" && !o.pageViewInstalled &&
+    (o.executionError === true || (activation && o.activationFlow === true && view?.status === "ads"));
   const processing = view?.status === "adsBusy" || view?.status === "adsQueued";
-  const poll = !!o?.poll || processing || (step === "channel" && !!o?.channelTask);
+  const poll = !!o?.poll || processing || localExecution || (step === "channel" && !!o?.channelTask);
   const fetchId = useRef(0);
   useEffect(() => {
     const request = ++fetchId.current;
@@ -287,14 +293,14 @@ export function AdsModal({ initialId, campaigns = [], offline, onClose, onChange
           fetching = false;
         });
     };
-    const timer = setInterval(update, processing ? 2500 : 6000);
+    const timer = setInterval(update, processing || localExecution ? 2500 : 6000);
     document.addEventListener("visibilitychange", update);
     return () => {
       off = true;
       clearInterval(timer);
       document.removeEventListener("visibilitychange", update);
     };
-  }, [id, poll, busy, processing]);
+  }, [id, poll, busy, processing, localExecution]);
 
   async function downloadLogo() {
     if (!view || busy || locked.current) return;
@@ -311,6 +317,41 @@ export function AdsModal({ initialId, campaigns = [], offline, onClose, onChange
     }
   }
 
+  async function retryPageView() {
+    if (!view || !tagError || busy || locked.current || processing) return;
+    locked.current = true;
+    setBusy(true);
+    setError("");
+    fetchId.current++;
+    try {
+      const next = await http.post<AdsView>(ADS_ENDPOINT, {
+        action: "retryPageView", cardId: id, version: view.version,
+      });
+      setView(next);
+      onChanged();
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      locked.current = false;
+      setBusy(false);
+    }
+  }
+
+  async function onDeleted() {
+    onChanged();
+    if (!list) {
+      onClose();
+      return;
+    }
+    // A próxima ordem precisa enxergar o domínio liberado mesmo sem reabrir a lista.
+    setConfig(undefined);
+    try {
+      setConfig(await http.get<AdsConfig>(ADS_ENDPOINT));
+    } catch (err) {
+      setError(message(err));
+    }
+  }
+
   function openCard(target: string) {
     setEditing(false);
     setUseApi(true);
@@ -323,9 +364,14 @@ export function AdsModal({ initialId, campaigns = [], offline, onClose, onChange
     event.preventDefault();
     if (locked.current || busy || domainsOpen || processing) return;
     const data = new FormData(event.currentTarget);
-    const start = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "automate";
+    const command = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value");
+    const start = command === "automate";
     const action = !o ? "create" : start ? "automate" : editing ? "edit" : step;
-    if (!action || (o?.profileNo && action === "video")) return;
+    if (!action || (o?.profileNo && action === "video") || (localExecution && !editing)) return;
+    if (activation && (
+      tagError || action !== "billing" || command !== "activate" || view?.status !== "ads" ||
+      data.get("paymentReady") !== "on" || data.get("tagsReady") !== "on"
+    )) return;
     locked.current = true;
     setBusy(true);
     setError("");
@@ -345,7 +391,7 @@ export function AdsModal({ initialId, campaigns = [], offline, onClose, onChange
       const payVideo = action === "video" && cloud;
       if (upload && fields.videoId) throw new Error("Escolha o arquivo ou o link do vídeo.");
       const confirmText =
-        !o || (localScript && !editing)
+        !o
           ? ""
           : action === "page"
             ? "O Easefy vai gerar a foto da página de " +
@@ -421,7 +467,8 @@ export function AdsModal({ initialId, campaigns = [], offline, onClose, onChange
           version: view?.version,
           priority: Number(fields.priority),
           automatic: action === "create" || start,
-          confirmed: action === "create" || start || !!confirmText || localScript,
+          confirmed: action === "create" || start || !!confirmText || activation,
+          ...(activation && { activate: true }),
           confirmCost: action === "create" || start || ((action === "page" || payVideo) && !!confirmText),
           cloud: payVideo,
           retryChecked: fields.retryChecked === "on",
@@ -445,7 +492,8 @@ export function AdsModal({ initialId, campaigns = [], offline, onClose, onChange
       setBusy(false);
     }
   }
-  const paused = view?.status === "done";
+  const active = o?.campaign?.status === "ENABLED";
+  const paused = !active && (!!o?.campaign || view?.status === "done");
   const profileVideo = step === "video" && !!o?.profileNo;
   const gated =
     !!config &&
@@ -458,10 +506,8 @@ export function AdsModal({ initialId, campaigns = [], offline, onClose, onChange
       open
       panelClassName="ads-panel"
       onClose={() => {
-        if (!busy) {
-          if (domainsOpen) setDomainsOpen(false);
-          else onClose();
-        }
+        if (domainsOpen) setDomainsOpen(false);
+        else onClose();
       }}
       title={
         <div className="flex items-center gap-2">
@@ -470,6 +516,8 @@ export function AdsModal({ initialId, campaigns = [], offline, onClose, onChange
               className="btn btn-ghost"
               aria-label="Voltar às ordens"
               onClick={() => {
+                setId("");
+                setView(undefined);
                 setList(true);
                 setError("");
               }}
@@ -519,9 +567,12 @@ export function AdsModal({ initialId, campaigns = [], offline, onClose, onChange
               </button>
             </div>
             {campaigns.map((t) => (
-              <button key={t.id} className="ads-summary" onClick={() => openCard(t.id)}>
-                <TaskProgress task={t} offline={offline} />
-              </button>
+              <div key={t.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
+                <button type="button" className="ads-summary" onClick={() => openCard(t.id)}>
+                  <TaskProgress task={t} offline={offline} />
+                </button>
+                {!t.url && <DeleteAdsOrder cardId={t.id} title={t.title} onDeleted={onDeleted} />}
+              </div>
             ))}
           </div>
         ) : !config || (id && !view) ? (
@@ -540,17 +591,25 @@ export function AdsModal({ initialId, campaigns = [], offline, onClose, onChange
                         {o.account || (o.profileNo ? "Perfil " + o.profileNo : o.customerId)}
                       </span>
                       <span className="pill">R$ 30/dia em média</span>
-                      {o.automatic && !paused && <span className="pill pill-blue">Automático</span>}
-                      {paused && <span className="pill pill-green">Pausada</span>}
+                      {o.automatic && !paused && !active && <span className="pill pill-blue">Automático</span>}
+                      {paused && <span className="pill">Pausada</span>}
+                      {active && <span className="pill pill-green">Ativa</span>}
                     </div>
                     <p className="text-sm text-ink-2 [overflow-wrap:anywhere]">
                       {o.business} · {o.domain}/store
                     </p>
-                    {o.domainId && !editing && (
-                      <button className="btn btn-ghost" type="button" onClick={() => setDomainsOpen(true)}>
-                        <Globe2 size={15} />
-                        Gerenciar domínios
-                      </button>
+                    {!editing && (o.domainId || !o.campaign) && (
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        {o.domainId && (
+                          <button className="btn btn-ghost" type="button" onClick={() => setDomainsOpen(true)}>
+                            <Globe2 size={15} />
+                            Gerenciar domínios
+                          </button>
+                        )}
+                        {!o.campaign && (
+                          <DeleteAdsOrder cardId={id} title={o.product || o.title} onDeleted={onDeleted} />
+                        )}
+                      </div>
                     )}
                     {editing ? (
                       <div className="ads-fields">
@@ -606,7 +665,9 @@ export function AdsModal({ initialId, campaigns = [], offline, onClose, onChange
                           {o.videoSource === "manual" && (
                             <span className="text-xs text-ink-2">Link informado por você</span>
                           )}
-                          {o.campaign && <Out url={o.campaign.url}>Abrir campanha pausada</Out>}
+                          {o.campaign && (
+                            <Out url={o.campaign.url}>{active ? "Abrir campanha ativa" : "Abrir campanha pausada"}</Out>
+                          )}
                         </div>
                         {step === "account" && o.profileNo && (
                           <p className="text-sm text-ink-2">
@@ -614,7 +675,7 @@ export function AdsModal({ initialId, campaigns = [], offline, onClose, onChange
                             {o.profileNo}.{o.customerId && " ID esperado · " + o.customerId}
                           </p>
                         )}
-                        {o.profileNo && (step === "goals" || step === "campaign" || step === "billing") && (
+                        {o.profileNo && (step === "goals" || step === "campaign" || step === "billing" || step === "activate") && (
                           <ProfileAction key={step} step={step} view={view} />
                         )}
                         {step === "page" && <Model config={config} selected={o.modelId} />}
@@ -739,38 +800,59 @@ export function AdsModal({ initialId, campaigns = [], offline, onClose, onChange
                             )}
                           </div>
                         )}
+                        {tagError && (
+                          <div className="ads-box">
+                            <p className="text-orange" role="alert">
+                              A campanha está pausada. Configure o PageView no Easefy antes de ativar.
+                            </p>
+                            <button type="button" className="btn min-h-11 whitespace-normal" onClick={retryPageView}>
+                              Repetir configuração no Easefy
+                            </button>
+                          </div>
+                        )}
                         {step === "billing" && (
                           <div
                             className="space-y-3"
-                            onChange={(event) => {
+                            onChange={activation ? undefined : (event) => {
                               if (!o.automatic || !(event.target instanceof HTMLInputElement)) return;
                               const form = event.target.form;
                               if (event.target.checked && form?.checkValidity()) form.requestSubmit();
                             }}
                           >
                             {!o.profileNo && <Out url="https://ads.google.com/aw/overview">Conferir no Google Ads</Out>}
+                            {activation && (
+                              <section className="ads-box">
+                                <h3>Campanha pausada</h3>
+                                <p>Conta {o.customerId} · País {o.country} · Destino {o.page?.link}</p>
+                                <p>
+                                  Só ao confirmar abaixo, você autoriza o agente a ativar a campanha para veiculação
+                                  com média de R$ {dailyBudget}/dia. O gasto diário pode chegar a R$ {dailyBudget * 2}.
+                                </p>
+                              </section>
+                            )}
                             <p className="text-xs text-ink-2">
-                              Confira as ações de compra e visualização, instale e teste as tags no site. Informe o
-                              cartão somente no Google.
+                              {o.pageViewInstalled
+                                ? "PageView configurado no Easefy. Teste a visualização da página e a conversão de compra no site."
+                                : "Confira as ações de compra e visualização, instale e teste as tags no site."}{" "}
+                              Informe o cartão somente no Google.
                             </p>
                             <label className="ads-check">
                               <input type="checkbox" required name="paymentReady" /> Conferi o pagamento e as
                               verificações da conta.
                             </label>
                             <label className="ads-check">
-                              <input type="checkbox" required name="tagsReady" /> Testei as tags. Somente pedidos reais
+                              <input type="checkbox" required name="tagsReady" disabled={tagError} /> Testei as tags. Somente pedidos reais
                               contam como compras.
                             </label>
-                            {o.automatic && (
+                            {o.automatic && !activation && (
                               <label className="ads-check">
                                 <input type="checkbox" required name="commercial" /> O anúncio é comercial e não contém
                                 propaganda política da União Europeia.
                               </label>
                             )}
-                            {o.automatic && (
+                            {o.automatic && !activation && (
                               <p className="text-xs text-ink-2">
-                                Ao marcar os três itens, o agente prepara o script. Execute-o no Google Ads para criar a
-                                campanha pausada.
+                                Ao marcar os três itens, você autoriza a criação da campanha pausada.
                               </p>
                             )}
                           </div>
@@ -787,10 +869,15 @@ export function AdsModal({ initialId, campaigns = [], offline, onClose, onChange
                         {step &&
                           !processing &&
                           !profileVideo &&
+                          !localExecution &&
                           (step !== "channel" || !o.channelTask || o.channelBlocked) && (
-                            <button className="btn btn-primary min-h-11 w-full" disabled={gated || !!o.poll}>
-                              {localScript
-                                ? "Registrar resultado do Google Ads"
+                            <button
+                              className="btn btn-primary min-h-11 w-full whitespace-normal"
+                              value={activation ? "activate" : undefined}
+                              disabled={gated || !!o.poll || tagError || (activation && view.status !== "ads")}
+                            >
+                              {activation
+                                ? "Confirmar e ativar por R$ " + dailyBudget + "/dia"
                                 : o.automatic && step === "billing"
                                   ? "Continuar com os dados conferidos"
                                   : step === "account" && o.profileNo

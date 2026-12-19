@@ -4,6 +4,7 @@
 /* eslint-disable @typescript-eslint/no-require-imports -- Script CommonJS autônomo do Node 24. */
 const http = require("node:http");
 const { setTimeout: wait } = require("node:timers/promises");
+const { submitNewScript } = require("./adspower-editor.cjs");
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 const HOST = "127.0.0.1";
@@ -40,9 +41,11 @@ function settings(args) {
 }
 
 // Só na aba nova. O conector recebe apenas um estado fixo ou o número da conta ativa.
-function customerOnPage(openedMenu) {
+function customerOnPage(openedMenu, mode) {
   if (location.origin !== "https://ads.google.com" || location.hostname !== "ads.google.com" ||
-      !/^\/aw\/(?:overview|bulk\/scripts\/management)\/?$/.test(location.pathname)) return "";
+      (mode === "management" ? !/^\/aw\/bulk\/scripts\/management\/?$/.test(location.pathname) :
+        mode === "editor" ? !/^\/aw\/bulk\/scripts\/(?:management|edit|create|new|editor)\/?$/.test(location.pathname) :
+          !/^\/aw\/(?:overview|bulk\/scripts\/management)\/?$/.test(location.pathname))) return "";
   const title = document.title;
   if (!/\s-\sGoogle Ads\s*$/.test(title)) return "";
   const id = title.match(/(?:^|\s-\s)(\d{3}-\d{3}-\d{4})\s*-\s*Google Ads\s*$/)?.[1];
@@ -79,64 +82,82 @@ function customerOnPage(openedMenu) {
 }
 
 // Só o endpoint de automação local do perfil solicitado. Não enumera abas nem fecha o navegador.
-function newTab(data, Socket, sleep, destination) {
+async function newTab(data, Socket, sleep, destination, execution) {
   const url = data?.ws?.puppeteer;
   const match = typeof url === "string" && /^ws:\/\/127\.0\.0\.1:([1-9]\d{3,4})\/devtools\/browser\/[a-zA-Z0-9-]{1,128}$/.exec(url);
   if (!match || +match[1] < 1024 || +match[1] > 65535 || [3217, PORT, 50325].includes(+match[1]) ||
       (data.debug_port !== undefined && String(data.debug_port) !== match[1])) throw new LocalError(502, tabFailed);
 
-  return new Promise((resolve, reject) => {
-    const socket = new Socket(url);
-    let opened = false, openedMenu = false, done = false, id = 0, sessionId;
-    let timer = setTimeout(() => finish(), 10_000);
-    function finish(customerId) {
-      if (done) return;
-      done = true;
+  const socket = new Socket(url);
+  let rejectCurrent, sessionId, sequence = 0, opened = false, editing = false;
+  const failed = () => rejectCurrent?.(new Error());
+  socket.onclose = socket.onerror = failed;
+  // Um único comando em voo, sempre associado à sessão da aba que acabamos de criar.
+  async function receive(send) {
+    let timer;
+    try {
+      return await new Promise((resolve, reject) => {
+        rejectCurrent = reject;
+        timer = setTimeout(failed, 10_000);
+        send(resolve, reject);
+      });
+    } finally {
       clearTimeout(timer);
-      socket.onopen = socket.onmessage = socket.onerror = socket.onclose = null;
-      socket.close();
-      if (opened) resolve(customerId);
-      else reject(new LocalError(502, tabFailed));
+      rejectCurrent = socket.onmessage = null;
     }
-    function send(method, params) {
-      if (done) return;
-      try {
-        socket.send(JSON.stringify({ id: ++id, method, params, sessionId }));
-      } catch { finish(); }
+  }
+  async function command(method, params) {
+    const id = ++sequence;
+    return receive((resolve, reject) => {
+      socket.onmessage = event => {
+        try {
+          const reply = JSON.parse(event.data);
+          if (reply.id !== id || reply.sessionId !== sessionId) return;
+          if (reply.error || reply.result?.exceptionDetails || !reply.result) return reject(new Error());
+          resolve(reply.result);
+        } catch { reject(new Error()); }
+      };
+      socket.send(JSON.stringify({ id, sessionId, method, params }));
+    });
+  }
+  try {
+    await receive(done => { socket.onopen = done; });
+    const { targetId } = await command("Target.createTarget", { url: destination });
+    if (typeof targetId !== "string" || !targetId) throw new Error();
+    opened = true;
+    sessionId = (await command("Target.attachToTarget", { targetId, flatten: true })).sessionId;
+    if (typeof sessionId !== "string" || !sessionId) throw new Error();
+    let openedMenu = false;
+    const deadline = Date.now() + 15_000;
+    for (let attempt = 0; attempt < 30 && Date.now() < deadline; attempt++) {
+      const mode = execution ? ',"management"' : "";
+      // A navegação inicial pode invalidar o contexto. Só essa leitura pode ser repetida.
+      const reply = await command("Runtime.evaluate", {
+        expression: "(" + customerOnPage.toString() + ")(" + openedMenu + mode + ")",
+        returnByValue: true, silent: true,
+      }).catch(() => null);
+      const value = reply?.result?.value;
+      if (value === "menu-opened") openedMenu = true;
+      if (typeof value === "string" && /^\d{10}$/.test(value)) {
+        if (!execution) return value;
+        if (value !== execution.customerId) break;
+        const script = await execution.claim();
+        editing = true;
+        const call = async (method, params) => (await command(method, params)).result;
+        if (!await submitNewScript(call, sleep, customerOnPage, { customerId: value, script })) break;
+        return value;
+      }
+      await sleep(500);
     }
-    function readNewTab() {
-      send("Runtime.evaluate", { expression: "("+customerOnPage.toString()+")("+openedMenu+")", returnByValue: true, silent: true });
-    }
-    socket.onclose = socket.onerror = () => finish();
-    socket.onopen = () => send("Target.createTarget", { url: destination });
-    socket.onmessage = event => {
-      try {
-        const reply = JSON.parse(event.data);
-        if (!id || reply.id !== id || reply.sessionId !== sessionId) return;
-        if (id === 1) {
-          const targetId = reply.result?.targetId;
-          if (reply.error || typeof targetId !== "string" || !targetId) return finish();
-          opened = true;
-          clearTimeout(timer);
-          timer = setTimeout(() => finish(), 15_000);
-          return send("Target.attachToTarget", { targetId, flatten: true });
-        }
-        if (id === 2) {
-          sessionId = reply.result?.sessionId;
-          if (reply.error || typeof sessionId !== "string" || !sessionId) return finish();
-          return readNewTab();
-        }
-        const value = reply.result?.result?.value;
-        if (value === "menu-opened") openedMenu = true;
-        if (!reply.error && !reply.result?.exceptionDetails && typeof value === "string" && /^\d{10}$/.test(value)) {
-          return finish(value);
-        }
-        // A transição entre documentos pode invalidar o contexto antes do carregamento.
-        if (id >= 32) return finish();
-        sleep(500).then(readNewTab, () => finish());
-      } catch { finish(); }
-    };
-  });
+  } catch (error) {
+    if (error instanceof LocalError) throw error;
+  } finally {
+    socket.onmessage = socket.onopen = socket.onclose = socket.onerror = null;
+    socket.close();
+  }
+  if (editing) throw new LocalError(502, "Não foi possível confirmar a execução. Confira o editor e o histórico do Google Ads antes de tentar novamente.");
+  if (!opened) throw new LocalError(502, tabFailed);
+  if (execution) throw new LocalError(409, "Não foi possível confirmar a conta da ordem. Confira a conta no Google Ads.");
 }
 
 async function readBody(stream, max, error, invalid = error) {
@@ -182,7 +203,31 @@ function createConnector(args, { apiKey, request = fetch, Socket = WebSocket, sl
     return json.data;
   }
 
-  async function openTab(profileNo, destination) {
+  async function claim(order) {
+    const failed = new LocalError(502, "Não foi possível validar o script da ordem no Onerundred. Confira a ordem antes de continuar.");
+    try {
+      const response = await request(PRODUCTION + "/api/agentes/google-ads/execucao", {
+        method: "POST", body: JSON.stringify({ action: "claim", ...order }),
+        headers: { Authorization: "Bearer " + order.ticket, "Content-Type": "application/json" },
+        credentials: "omit", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(30_000),
+      });
+      if (!response.ok || !response.body || !/^application\/json(?:;|$)/i.test(response.headers.get("content-type"))) {
+        await response.body?.cancel();
+        if ([401, 403, 409].includes(response.status)) {
+          throw new LocalError(409, "A autorização da ordem expirou ou já foi usada. Confira a ordem no Onerundred.");
+        }
+        throw failed;
+      }
+      const json = await readBody(response.body, 1_000_000, failed);
+      if (json?.profileNo !== order.profileNo || json.customerId !== order.customerId || json.cardId !== order.cardId ||
+          typeof json.script !== "string" || json.script.length > 150_000 || !json.script.startsWith("// Onerundred · Google Ads\n")) throw failed;
+      return json.script;
+    } catch (error) {
+      throw error instanceof LocalError ? error : failed;
+    }
+  }
+
+  async function openTab(profileNo, destination, order) {
     if (!validNo(profileNo)) throw new LocalError(400, "Informe o número do perfil como texto.");
     if (!accepts(profileNo)) throw new LocalError(403, "Perfil não autorizado neste conector.");
     if (busy) throw new LocalError(409, "Aguarde a abertura atual terminar.");
@@ -193,7 +238,10 @@ function createConnector(args, { apiKey, request = fetch, Socket = WebSocket, sl
       const data = current.status === "Active" ? current : await api(profileNo, "start", {
         profile_no: profileNo, last_opened_tabs: "0", cdp_mask: "0", password_filling: "0", password_saving: "0",
       });
-      const customerId = await newTab(data, Socket, sleep, destination);
+      const customerId = await newTab(data, Socket, sleep, destination, order && {
+        customerId: order.customerId, claim: () => claim(order),
+      });
+      if (order) return { opened: true, profileNo, customerId, submitted: true };
       return customerId ? { opened: true, profileNo, customerId } : { opened: true, profileNo };
     } catch (error) {
       if (error instanceof LocalError) throw error;
@@ -219,7 +267,8 @@ function createConnector(args, { apiKey, request = fetch, Socket = WebSocket, sl
       return reply(403, { error: "Origem não autorizada." });
     }
     res.setHeader("Access-Control-Allow-Origin", origin);
-    if (req.url !== "/open" && req.url !== "/scripts") return reply(404, { error: "Rota inválida." });
+    if (req.url === "/execute" && origin !== PRODUCTION) return reply(403, { error: "Origem não autorizada." });
+    if (!["/open", "/scripts", "/execute"].includes(req.url)) return reply(404, { error: "Rota inválida." });
     if (req.method === "OPTIONS") {
       const ask = (h["access-control-request-headers"] || "").toLowerCase().split(",").map(s => s.trim());
       if (h["access-control-request-method"] !== "POST" || !ask.includes("x-onerundred-local") ||
@@ -238,10 +287,18 @@ function createConnector(args, { apiKey, request = fetch, Socket = WebSocket, sl
       return reply(415, { error: "Envie JSON em UTF-8." });
     }
     const tooLarge = new LocalError(413, "Limite de 1 KiB por pedido.");
-    const bad = "Envie apenas o número do perfil em profileNo.";
+    const bad = req.url === "/execute" ? "Dados da ordem inválidos." : "Envie apenas o número do perfil em profileNo.";
     try {
       if (Number(h["content-length"]) > 1024) throw tooLarge;
       const body = await readBody(req.iterator({ destroyOnReturn: false }), 1024, tooLarge, new LocalError(400, bad));
+      if (req.url === "/execute") {
+        if (!body || Object.keys(body).length !== 4 || !validNo(body.profileNo) ||
+            typeof body.customerId !== "string" || !/^\d{10}$/.test(body.customerId) ||
+            typeof body.cardId !== "string" || !/^ads-[\w-]{1,120}$/.test(body.cardId) ||
+            typeof body.ticket !== "string" || !/^[\w-]{43}$/.test(body.ticket) ||
+            Buffer.from(body.ticket, "base64url").toString("base64url") !== body.ticket) return reply(400, { error: bad });
+        return reply(200, await openTab(body.profileNo, SCRIPTS, body));
+      }
       if (!body || Object.keys(body).length !== 1 || !Object.hasOwn(body, "profileNo")) return reply(400, { error: bad });
       const open = req.url === "/scripts" ? openScripts : openAds;
       return reply(200, await open(body.profileNo));

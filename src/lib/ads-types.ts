@@ -10,7 +10,8 @@ export const adsSteps = {
   video: "Vídeo de 10 segundos no YouTube",
   goals: "Compra e visualização de página",
   billing: "Pagamento e tags conferidos por você",
-  campaign: "Campanha pausada no Google Ads",
+  campaign: "Campanha criada em pausa",
+  activate: "Ativação no Google Ads",
 } as const;
 export type AdsStep = keyof typeof adsSteps;
 export type AdsPage = {
@@ -34,6 +35,11 @@ export type AdsOrder = {
   id: string;
   automatic?: boolean;
   commercial?: boolean;
+  executionRequested?: boolean;
+  executionError?: boolean;
+  pageViewInstalled?: boolean;
+  activationFlow?: boolean;
+  activationApproval?: { campaignId: string; confirmedAt: string; dailyBudget: number };
   mp4Ready?: boolean;
   videoFailure?: "rejected" | "uncertain";
   profileNo?: string;
@@ -61,7 +67,7 @@ export type AdsOrder = {
   videoId?: string;
   purchase?: string;
   pageView?: string;
-  campaign?: { id: string; url: string };
+  campaign?: { id: string; url: string; status?: "PAUSED" | "ENABLED" };
   mapIssue?: boolean;
   uploadPending?: boolean;
   poll?: "publish" | "video";
@@ -86,9 +92,15 @@ export type AdsDomain = {
 };
 export type AdsView = { order: AdsOrder; status: string; message: string; version: string };
 export const adsCard = (id: string) => id.startsWith("ads-");
-export const orderSteps = (order: AdsOrder) =>
-  (Object.keys(adsSteps) as AdsStep[]).filter(
-    (k) =>
-      k !== "channel" || (order.profileNo && (order.complete.includes("channel") || !order.complete.includes("video"))),
+export function orderSteps(order: AdsOrder): AdsStep[] {
+  const steps = (Object.keys(adsSteps) as AdsStep[]).filter(k =>
+    (k !== "activate" || order.activationFlow) &&
+    (k !== "channel" || (order.profileNo && (order.complete.includes("channel") || !order.complete.includes("video")))),
   );
+  if (order.activationFlow) {
+    steps.splice(steps.indexOf("billing"), 1);
+    steps.splice(steps.indexOf("activate"), 0, "billing");
+  }
+  return steps;
+}
 export const nextStep = (order: AdsOrder) => orderSteps(order).find((k) => !order.complete.includes(k));

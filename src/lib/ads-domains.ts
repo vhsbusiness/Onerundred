@@ -143,10 +143,12 @@ export async function reserveDomain(tx: Tx, userId: string, orderId: string): Pr
       where: available,
       orderBy: oldest,
       skip: randomInt(remaining),
-      select: { id: true, zone: true },
+      select: fields,
     });
     if (!candidate) continue; // Outra ordem ou bloqueio reduziu o estoque após a contagem.
-    const host = prefixes[randomInt(prefixes.length)] + "." + candidate.zone;
+    // O host anterior pode continuar publicado no Easefy após excluir um teste.
+    const choices = prefixes.filter(p => p + "." + candidate.zone !== candidate.host);
+    const host = choices[randomInt(choices.length)] + "." + candidate.zone;
     try {
       // A condição é repetida no UPDATE. Outra transação pode ter reservado ou bloqueado a zona.
       const claim = await tx.adsDomain.updateMany({ where: { ...available, ...candidate }, data: { orderId, host } });

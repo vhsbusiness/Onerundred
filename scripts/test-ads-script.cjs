@@ -1,4 +1,5 @@
 // A execução ocorre em contexto isolado com AdsApp e Logger locais. Nenhum serviço real.
+/* eslint-disable @typescript-eslint/no-require-imports -- Teste CommonJS autônomo do Node 24. */
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const vm = require("node:vm");
@@ -6,10 +7,11 @@ const sharp = require("sharp");
 const hook = require("node:module").registerHooks({
   resolve(name, context, next) {
     if (name === "server-only") return { url: "data:text/javascript,export%20{};", shortCircuit: true };
-    return next(name === "./errors" || name.startsWith("./ads-copy") ? name + ".ts" : name, context);
+    return next(name === "./errors" || name === "./ads-activate" || name.startsWith("./ads-copy") ? name + ".ts" : name, context);
   },
 });
-const { buildAdsScript } = require("../src/lib/ads-script.ts");
+const { buildAdsScript, buildAutomaticAdsScript, automaticCampaignPlan } = require("../src/lib/ads-script.ts");
+/* eslint-enable @typescript-eslint/no-require-imports */
 hook.deregister();
 
 const order = {
@@ -31,10 +33,17 @@ async function logo(width = 128, height = width) {
   return "data:image/png;base64," + png.toString("base64");
 }
 
+const pageTag = { pageViewConversionId: "123456789", pageViewLabel: "AbC-D_efG-h12_34-567" };
+const pageSnippet = {
+  type: "WEBPAGE", pageFormat: "HTML", globalSiteTag: "gtag('config', 'AW-123456789');",
+  eventSnippet: "<script>gtag('event', 'conversion', {'send_to': 'AW-123456789/AbC-D_efG-h12_34-567'});</script>",
+};
+
 function simulator(overrides = {}) {
   const state = {
     preview: false, customer: { id: order.customerId, status: "ENABLED", manager: false, currencyCode: "BRL",
-      conversionTrackingSetting: { googleAdsConversionCustomer: account } },
+      conversionTrackingSetting: { googleAdsConversionCustomer: account, conversionTrackingId: pageTag.pageViewConversionId } },
+    tags: [pageSnippet], slowTag: 0, waits: [],
     actions: structuredClone(goals), active: false, campaigns: [], minimum: "29000000", failed: false, ...overrides,
   };
   const logs = [], calls = [], batches = [];
@@ -47,8 +56,13 @@ function simulator(overrides = {}) {
     search(query, options) {
       calls.push({ query, options });
       let rows;
-      if (query.includes("FROM customer ")) rows = [{ customer: state.customer }];
-      else if (query.includes("FROM conversion_action ")) rows = state.actions.map(conversionAction => ({ conversionAction }));
+      const resource=query.match(/FROM (\w+) /)?.[1];
+      if (state.launch?.[resource]) rows=state.launch[resource];
+      else if (query.includes("FROM customer ")) rows = [{ customer: state.customer }];
+      else if (query.includes("conversion_action.tag_snippets")) {
+        const action = state.tagAction || state.actions.find(a => a.category === "PAGE_VIEW");
+        rows = action ? [{ conversionAction: { ...action, tagSnippets: state.slowTag-- > 0 ? [] : state.tags } }] : [];
+      } else if (query.includes("FROM conversion_action ")) rows = state.actions.map(conversionAction => ({ conversionAction }));
       else if (query.includes("FROM campaign ")) {
         if (query.includes("LIKE")) rows = state.campaigns;
         else rows = state.active ? [{ campaign: { id: "19" } }] : [];
@@ -64,6 +78,10 @@ function simulator(overrides = {}) {
     },
     mutateAll(batch, options) {
       batches.push(structuredClone({ batch, options }));
+      if (state.launch && !state.failed) {
+        for (const type of ["campaign","ad_group","ad_group_ad"])
+          Object.values(state.launch[type][0])[0].status="ENABLED";
+      }
       return batch.map(op => {
         const campaign = op.campaignOperation?.create, action = op.conversionActionOperation?.create;
         if (campaign && !state.failed) state.campaigns.push({
@@ -76,8 +94,8 @@ function simulator(overrides = {}) {
       });
     },
   };
-  function run(script) {
-    vm.runInNewContext(script + "\nmain();", { AdsApp: app, Logger: { log: s => logs.push(s) } },
+  function run(script, UrlFetchApp) {
+    vm.runInNewContext(script + "\nmain();", { AdsApp: app, UrlFetchApp, Utilities: { sleep: ms => state.waits.push(ms) }, Logger: { log: s => logs.push(s) } },
       { timeout: 1500, contextCodeGeneration: { strings: false, wasm: false } });
     for (const call of calls) assert.equal(call.options.apiVersion, "v26");
     for (const b of batches) assert.deepEqual(b.options, { apiVersion: "v26", partialFailure: false });
@@ -231,4 +249,300 @@ test("Scripts Ads · converte UK para GB e preenche os 15 textos e a empresa da 
   assert.equal(ad.businessName.text,"Veldraston");
   assertCopy(ad);
   assert.ok(ad.headlines.some(h=>/night/i.test(h.text)));
+});
+
+const ticket = "T".repeat(43);
+const runToken = "R".repeat(43);
+const binding = { cardId: order.id, customerId: order.customerId, profileNo: "115" };
+const source = { ...order, profileNo: binding.profileNo };
+const beforeGoals = { ...source, complete: order.complete.slice(0, -2), purchase: undefined, pageView: undefined };
+const session = { ...keys, profileNo: binding.profileNo, runToken };
+const endpoint = "https://app.onerundred.com/api/agentes/google-ads/execucao";
+
+function connection(start, finish = { ok: true }) {
+  const requests = [];
+  const fetch = (url, options) => {
+    const body = JSON.parse(options.payload);
+    requests.push({ url, options: structuredClone(options), body });
+    const result = body.action === "start" ? start : finish;
+    if (result instanceof Error) throw result;
+    return {
+      getResponseCode: () => typeof result === "number" ? result : 200,
+      getContentText: () => JSON.stringify(result),
+    };
+  };
+  return { requests, fetch };
+}
+
+for (const stage of ["goals", "campaign", "both"]) {
+  test("Script automático · " + stage + " envia comprovante sem logs nem cópia manual", async () => {
+    const o = stage === "campaign" ? source : beforeGoals;
+    const image = await logo();
+    const plan = stage === "goals" ? undefined : automaticCampaignPlan(o, image);
+    const script = buildAutomaticAdsScript(o, ticket);
+    assert.ok(script.startsWith("// Onerundred · Google Ads\n") && script.length <= 150000);
+    assert.doesNotMatch(script, /OAuth|access_token|privado|AdsManagerApp|Logger|eval\(|new Function|iVBORw0KGgo[A-Za-z0-9+/]{10}/);
+    const s = simulator(stage === "campaign" ? {} : { actions: [] });
+    const api = connection({ ...session, stage, plan });
+    s.run(script, api);
+    assert.deepEqual(s.logs, []);
+    assert.equal(s.batches.length, stage === "both" ? 2 : 1);
+    assert.equal(s.state.actions.length, 2);
+    assert.deepEqual(s.state.campaigns.map(c => c.campaign.status), stage === "goals" ? [] : ["PAUSED"]);
+    assert.deepEqual(api.requests.map(r => r.body), [
+      { ...binding, ticket, action: "start" },
+      { ...binding, runToken, action: "finish", purchase: "100", pageView: "200",
+        ...(stage !== "goals" && { campaignId: "789", status: "PAUSED", ...pageTag }) },
+    ]);
+    for (const { url, options, body } of api.requests) {
+      assert.equal(url, endpoint);
+      assert.equal(options.method, "post");
+      assert.equal(options.contentType, "application/json");
+      assert.equal(options.followRedirects, false);
+      assert.equal(options.muteHttpExceptions, true);
+      assert.equal(options.headers.Authorization, "Bearer " + (body.ticket || body.runToken));
+    }
+    const replay = connection(409);
+    assert.throws(() => s.run(script, replay));
+    assert.equal(replay.requests.length, 1);
+    const second = connection({ ...session, stage, plan });
+    s.run(buildAutomaticAdsScript(o, "U".repeat(43)), second);
+    assert.equal(s.batches.length, stage === "both" ? 2 : 1);
+    assert.deepEqual(second.requests[1].body, api.requests[1].body);
+  });
+}
+
+test("Script automático · valida vínculo, dados e autorização antes de executar", async () => {
+  for (const bad of [null, "", ticket + "x", "!".repeat(43)]) assert.throws(() => buildAutomaticAdsScript(source, bad));
+  for (const patch of [{ profileNo: "" }, { profileNo: "foo" }, { customerId: "000" }, { complete: [] }])
+    assert.throws(() => buildAutomaticAdsScript({ ...source, ...patch }, ticket));
+  const image = await logo();
+  for (const patch of [{ purchase: "" }, { pageView: "100" }, { complete: source.complete.slice(0, -1) }])
+    assert.throws(() => automaticCampaignPlan({ ...source, ...patch }, image));
+  const script = buildAutomaticAdsScript(beforeGoals, ticket);
+  for (const patch of [{ preview: true }, { customerId: "000-000-0000" }, { currency: "USD" }]) {
+    const s = simulator(patch);
+    const api = connection({ ...session, stage: "goals" });
+    if (patch.preview) s.run(script, api);
+    else assert.throws(() => s.run(script, api));
+    assert.deepEqual(api.requests, []);
+    assert.deepEqual(s.batches, []);
+  }
+  for (const bad of [401, 302, new Error(ticket), ...[
+    { orderId: "ads-other" }, { profileNo: "116" }, { customerId: "1231231234" }, { runToken: "" }, { runToken: ticket },
+  ].map(patch => ({ ...session, stage: "goals", ...patch }))]) {
+    const api = connection(bad), s = simulator({ actions: [] });
+    assert.throws(() => s.run(script, api), e => !e.message.includes(ticket));
+    assert.deepEqual(s.batches, []);
+    assert.equal(api.requests.length, 1);
+  }
+});
+
+test("Script automático · rejeita planos inválidos antes de criar metas e informa falha sem dados extras", async () => {
+  const plan = automaticCampaignPlan(beforeGoals, await logo());
+  for (const bad of [
+    { stage: "other" }, { stage: "goals", plan }, { stage: "both" }, { stage: "campaign", plan },
+    ...[{ customerId: "9999999999" }, { country: "BR'" }, { url: "http://localhost/store" }, { creative: {} },
+      { marker: "Onerundred-12345678901234567890-" }, { logo: "x" }].map(patch => ({ stage: "both", plan: { ...plan, ...patch } })),
+  ]) {
+    const api = connection({ ...session, ...bad }), s = simulator({ actions: [] });
+    assert.throws(() => s.run(buildAutomaticAdsScript(beforeGoals, ticket), api));
+    assert.deepEqual(s.batches, []);
+    assert.deepEqual(api.requests.map(r => r.body.action), ["start", "failed"]);
+    assert.equal(api.requests[1].options.headers.Authorization, "Bearer " + runToken);
+    assert.deepEqual(api.requests[1].body, { ...binding, runToken, action: "failed" });
+  }
+});
+
+test("Script automático · lote com falha, metas alteradas ou retorno incerto nunca repetem operações", async () => {
+  const plan = automaticCampaignPlan(source, await logo());
+  for (const [patch, response, action, total] of [
+    [{ failed: true }, 503, "failed", 1], [{ actions: [] }, { ok: true }, "failed", 0],
+    [{}, new Error(runToken), "finish", 1], [{}, { ok: false }, "finish", 1], [{}, 302, "finish", 1],
+  ]) {
+    const s = simulator(patch);
+    const api = connection({ ...session, stage: "campaign", plan }, response);
+    assert.throws(() => s.run(buildAutomaticAdsScript(source, ticket), api), e => !e.message.includes(runToken));
+    assert.deepEqual(api.requests.map(r => r.body.action), ["start", action]);
+    assert.equal(s.batches.length, total);
+    assert.deepEqual(s.logs, []);
+  }
+});
+
+test("Script automático · sem a autorização do Google, não cria metas nem envia resultado", () => {
+  const s = simulator({ actions: [] });
+  const api = connection(new Error("Autorização do Google necessária"));
+  assert.throws(() => s.run(buildAutomaticAdsScript(beforeGoals, ticket), api));
+  assert.deepEqual(api.requests.map(r => r.body.action), ["start"]);
+  assert.deepEqual(s.batches, []);
+  assert.deepEqual(s.logs, []);
+});
+
+test("Script automático · etapa conjunta usa os IDs lidos na conta e mantém todo o anúncio pausado", async () => {
+  const plan = automaticCampaignPlan(beforeGoals, await logo());
+  const s = simulator({ actions: [] });
+  const api = connection({ ...session, stage: "both", plan: { ...plan, purchase: "888", pageView: "999" } });
+  s.run(buildAutomaticAdsScript(beforeGoals, ticket), api);
+  const batch = s.batches[1].batch;
+  assert.equal(batch[1].campaignOperation.create.status, "PAUSED");
+  assert.equal(batch[2].adGroupOperation.create.status, "PAUSED");
+  assert.equal(batch[6].adGroupAdOperation.create.status, "PAUSED");
+  assert.deepEqual(api.requests[1].body, {
+    ...binding, runToken, action: "finish", purchase: "100", pageView: "200", campaignId: "789", status: "PAUSED", ...pageTag,
+  });
+});
+
+const approvedOrder = {
+  ...source, commercial: true, activationFlow: true,
+  complete: [...source.complete, "campaign"], campaign: { id: "789", status: "PAUSED" },
+  activationApproval: { campaignId: "789", confirmedAt: "2026-10-01T13:00:00.000Z", dailyBudget: 30 },
+};
+
+test("Script automático · só prepara ativação da campanha pausada após a aprovação específica no cartão", () => {
+  const o = approvedOrder;
+  for (const patch of [
+    { commercial: false }, { activationFlow: false }, { activationApproval: undefined }, { campaign: { id: "789", status: "ENABLED" } },
+    ...["goals", "billing", "campaign"].map(name => ({ complete: o.complete.filter(step => step !== name) })),
+    ...[{ campaignId: "111" }, { dailyBudget: 31 }, { confirmedAt: "" }, { confirmedAt: "inválido" }].map(value => ({
+      activationApproval: { ...o.activationApproval, ...value },
+    })),
+  ]) assert.throws(() => buildAutomaticAdsScript({ ...o, ...patch }, ticket));
+});
+
+test("Script automático · separa o ticket de ativação da etapa de criação", async () => {
+  const plan = automaticCampaignPlan(approvedOrder, await logo());
+  for (const [o, stage] of [[approvedOrder, "goals"], [approvedOrder, "both"], [approvedOrder, "campaign"], [source, "activate"]]) {
+    const api = connection({ ...session, stage, plan: stage === "goals" ? undefined : { ...plan, campaignId: "789" } });
+    const s = simulator();
+    assert.throws(() => s.run(buildAutomaticAdsScript(o, ticket), api));
+    assert.deepEqual(s.calls, []);
+    assert.deepEqual(s.batches, []);
+    assert.deepEqual(api.requests.map(r => r.body.action), ["start", "failed"]);
+  }
+});
+
+test("Script automático · aceita ordem com confirmação e impede ativação com identificador inválido", async () => {
+  const o = approvedOrder;
+  const script = buildAutomaticAdsScript(o, ticket);
+  const plan = automaticCampaignPlan(o, await logo());
+  const preview = simulator({ preview: true });
+  const api = connection({ ...session, stage: "activate", plan: { ...plan, campaignId: "789" } });
+  preview.run(script, api);
+  assert.deepEqual(api.requests, []);
+  assert.deepEqual(preview.batches, []);
+  for (const campaignId of [undefined, "", "9999", 789, "789'"]) {
+    const s = simulator();
+    const bad = connection({ ...session, stage: "activate", plan: { ...plan, campaignId } });
+    assert.throws(() => s.run(script, bad));
+    assert.deepEqual(s.calls, []);
+    assert.deepEqual(s.batches, []);
+    assert.deepEqual(bad.requests.map(r => r.body.action), ["start", "failed"]);
+  }
+});
+
+test("PageView · consulta só a ação correta, aguarda os dados e não transmite código ou metadados", async () => {
+  const plan = automaticCampaignPlan(beforeGoals, await logo());
+  const api = connection({ ...session, stage: "both", plan });
+  const s = simulator({ actions: [], slowTag: 2, tags: [
+    { ...pageSnippet, type: "WEBPAGE_ONCLICK", eventSnippet: "não usar clique" },
+    { ...pageSnippet, pageFormat: "AMP", eventSnippet: "não usar AMP" },
+    { ...pageSnippet, eventSnippet: '<script>gtag( "event", "conversion", { "send_to" : "AW-123456789/AbC-D_efG-h12_34-567" });</script>' },
+  ] });
+  s.run(buildAutomaticAdsScript(beforeGoals, ticket), api);
+  const tagCalls = s.calls.filter(({ query }) => query.includes("conversion_action.tag_snippets"));
+  assert.equal(tagCalls.length, 3);
+  for (const { query } of tagCalls) {
+    assert.match(query, /conversion_action\.resource_name = 'customers\/1234567890\/conversionActions\/200'/);
+    assert.match(query, /conversion_action\.category = 'PAGE_VIEW'/);
+    assert.doesNotMatch(query, /PURCHASE|conversionActions\/100/);
+  }
+  assert.equal(s.batches.length, 2);
+  assert.equal(s.state.waits.length, 2);
+  assert.deepEqual(api.requests[1].body, {
+    ...binding, runToken, action: "finish", purchase: "100", pageView: "200",
+    campaignId: "789", status: "PAUSED", ...pageTag,
+  });
+  assert.doesNotMatch(JSON.stringify(api.requests), /<script|eventSnippet|globalSiteTag|gtag\(/);
+});
+
+test("PageView · sem correspondência inequívoca não cria campanha nem retorna sucesso", async () => {
+  const plan = automaticCampaignPlan(source, await logo());
+  for (const patch of [
+    { tags: [] }, { tags: [pageSnippet, pageSnippet] }, { tags: [{ ...pageSnippet, pageFormat: "AMP" }] },
+    { tags: [{ ...pageSnippet, type: "WEBPAGE_ONCLICK" }] }, { tagAction: goals[0] },
+    { tagAction: { ...goals[1], ownerCustomer: "customers/0000000000" } },
+    { tagAction: { ...goals[1], resourceName: account + "/conversionActions/201" } },
+    ...["AW-123456788/page", "AW-123456789/", "AW-123456789/" + "x".repeat(61),
+      "AW-123456789/page<script>", "AW-123456789/page','send_to':'AW-123456789/other",
+    ].map(value => ({ tags: [{ ...pageSnippet, eventSnippet: "gtag('event','conversion',{'send_to':'" + value + "'});" }] })),
+  ]) {
+    const api = connection({ ...session, stage: "campaign", plan });
+    const s = simulator(patch);
+    assert.throws(() => s.run(buildAutomaticAdsScript(source, ticket), api));
+    assert.deepEqual(s.batches, []);
+    assert.deepEqual(s.logs, []);
+    assert.deepEqual(api.requests.map(r => r.body.action), ["start", "failed"]);
+    assert.deepEqual(api.requests[1].body, { ...binding, runToken, action: "failed" });
+  }
+});
+
+test("PageView · alteração do rótulo entre criação e aprovação bloqueia a ativação antes de consultar a campanha", async () => {
+  const plan = { ...automaticCampaignPlan(approvedOrder, await logo()), campaignId: "789", ...pageTag, pageViewLabel: "outro" };
+  const api = connection({ ...session, stage: "activate", plan });
+  const s = simulator();
+  assert.throws(() => s.run(buildAutomaticAdsScript(approvedOrder, ticket), api));
+  assert.ok(s.calls.some(r => r.query.includes("conversion_action.tag_snippets")));
+  assert.ok(s.calls.every(r => !r.query.includes("FROM campaign ")));
+  assert.deepEqual(s.batches, []);
+  assert.deepEqual(api.requests.map(r => r.body.action), ["start", "failed"]);
+});
+
+function launchData(plan) {
+  const campaign = {campaign:{resourceName:account+"/campaigns/789",status:"PAUSED",advertisingChannelType:"DEMAND_GEN",
+    biddingStrategyType:"MAXIMIZE_CONVERSIONS",name:plan.name},campaignBudget:{amountMicros:"30000000", explicitlyShared:false}};
+  const channels={youtubeInFeed:true,youtubeInStream:true,youtubeShorts:true};
+  const group={adGroup:{id:"321",campaign:campaign.campaign.resourceName,name:plan.name,resourceName:account+"/adGroups/321",status:"PAUSED",
+    demandGenAdGroupSettings:{channelControls:{selectedChannels:channels}}}};
+  const item={adGroupAd:{adGroup:group.adGroup.resourceName,resourceName:account+"/adGroupAds/321~123",status:"PAUSED",
+    ad:{name:plan.marker+"video",finalUrls:[plan.url],demandGenVideoResponsiveAd:{...plan.creative,videos:[{asset:account+"/assets/454"}]}}}};
+  return {campaign:[campaign],ad_group:[group],ad_group_ad:[item],
+    asset:[{asset:{resourceName:account+"/assets/454",youtubeVideoAsset:{youtubeVideoId:plan.videoId}}}],
+    ad_group_criterion:[{adGroupCriterion:{negative:false,status:"ENABLED",location:{geoTargetConstant:"geoTargetConstants/2076"}}}]};
+}
+test("Ativação autorizada · somente a campanha, grupo e anúncio conferidos, em lote único",async()=>{
+  const script=buildAutomaticAdsScript(approvedOrder,ticket);
+  const plan={...automaticCampaignPlan(approvedOrder,await logo()),campaignId:"789",...pageTag};
+  for (const bad of [
+    m=>m.campaign[0].campaignBudget.amountMicros="40000000",m=>m.campaign[0].campaign.name="Outra",
+    m=>m.ad_group_ad[0].adGroupAd.ad.finalUrls=["https://diferente.test/store"],
+    m=>m.ad_group.push(m.ad_group[0]),m=>m.asset[0].asset.youtubeVideoAsset.youtubeVideoId="Diferente",
+    m=>m.ad_group_criterion[0].adGroupCriterion.location.geoTargetConstant="geoTargetConstants/2840",
+    m=>m.ad_group[0].adGroup.demandGenAdGroupSettings.channelControls.selectedChannels.gmail=true,
+    m=>m.ad_group[0].adGroup.status="ENABLED",
+  ]) {
+    const launch=launchData(plan);
+    bad(launch);
+    const sim=simulator({launch}),api=connection({...session,stage:"activate",plan});
+    assert.throws(()=>sim.run(script,api));
+    assert.deepEqual(sim.batches,[]);
+    assert.equal(api.requests.at(-1).body.action,"failed");
+  }
+  const sim=simulator({launch:launchData(plan)});
+  const api=connection({...session,stage:"activate",plan});
+  sim.run(script,api);
+  assert.equal(sim.batches.length,1);
+  const batch=sim.batches[0].batch;
+  assert.equal(batch.length,3);
+  assert.deepEqual(batch.map(op=>Object.keys(op)[0]),["adGroupAdOperation","adGroupOperation","campaignOperation"]);
+  for(const item of batch) {
+    const op=Object.values(item)[0];
+    assert.equal(op.updateMask,"status");
+    assert.equal(op.update.status,"ENABLED");
+    assert.deepEqual(Object.keys(op.update).sort(),["resourceName","status"]);
+  }
+  assert.equal(api.requests.at(-1).body.status,"ENABLED");
+  const again=connection({...session,stage:"activate",plan});
+  sim.run(script,again);
+  assert.equal(sim.batches.length,1);
+  assert.equal(again.requests.at(-1).body.action,"finish");
 });

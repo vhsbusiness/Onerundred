@@ -123,6 +123,9 @@ export async function getAds(userId: string, id: string): Promise<AdsView> {
   if (!job) throw unavailable();
   const order = JSON.parse(job.options);
   if (order.cancelled) throw unavailable();
+  if ((order.run || (order.activationFlow && order.campaign && !order.pageViewInstalled)) && job.status !== "adsBusy")
+    order.executionError = true;
+  delete order.run;
   // As ordens abertas antes da atualização também recebem a prévia. Preserve
   // os textos efetivamente enviados nas finalizadas, sem recriar o histórico.
   if (!order.campaign) order.campaignCopy = campaignCopy(order);
@@ -244,6 +247,7 @@ export async function adsScript(userId: string, id: string, body: Input) {
   if (
     version !== body.version ||
     !order.profileNo ||
+    order.activationFlow ||
     status !== "ads" ||
     (step !== "campaign" && step !== "goals") ||
     body.step !== step ||
@@ -325,6 +329,7 @@ async function perform(userId: string, o: AdsOrder, step: AdsStep, body: Input, 
           throw conflict();
         o.videoId = video(body.videoId);
         o.videoSource = "manual";
+        o.executionRequested = true;
         delete o.videoFailure;
         o.uploadPending = false;
         break;
@@ -374,7 +379,18 @@ async function perform(userId: string, o: AdsOrder, step: AdsStep, body: Input, 
     case "billing": {
       requireYes(body.paymentReady);
       requireYes(body.tagsReady);
-      if (o.automatic && body.commercial === true) o.commercial = true;
+      if (o.activationFlow) {
+        if (!o.pageViewInstalled || !o.campaign || o.campaign.status !== "PAUSED" || !o.commercial ||
+            body.activate !== true || body.dailyBudget !== dailyBudget)
+          throw new ApiError(400, "Confirme o pagamento, as tags e a ativação desta campanha por R$ 30/dia.");
+        o.activationApproval = { campaignId: o.campaign.id, confirmedAt: new Date().toISOString(), dailyBudget };
+        o.executionRequested = true;
+        delete o.executionError;
+      }
+      if (o.automatic && body.commercial === true) {
+        o.commercial = true;
+        o.executionRequested = true;
+      }
       break;
     }
     case "campaign": {
@@ -565,6 +581,7 @@ export async function advanceAds(
     current.status !== (queued ? "adsQueued" : "ads") ||
     body.version !== current.version ||
     (!edit && !activating && step !== body.action) ||
+    (o.activationFlow && (step === "activate" || step === "goals" || step === "campaign")) ||
     (upload && step !== "video") ||
     (source !== "user" && (edit || activating || upload)) ||
     (queued && (serverStep(o) !== step || step === "video")) ||
@@ -648,7 +665,7 @@ export async function advanceAds(
     delete o.poll;
     delete o.polls;
   }
-  const done = !!o.campaign && completed;
+  const done = !!o.campaign && completed && !nextStep(o);
   const next = completed ? serverStep(o) : undefined;
   if (next) message = queuedMessage(next);
   const created = await prisma.$transaction(async (tx) => {

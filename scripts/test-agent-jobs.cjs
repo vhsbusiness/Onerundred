@@ -825,7 +825,7 @@ test("Ads · fila completa só conclui após pagamento, tags e campanha pausada,
   const final = await ad.send("campaign", consent);
   assert.equal(final.status, "done");
   assert.match(final.message, /pausada/);
-  assert.deepEqual(final.order.complete, Object.keys(adsSteps).filter(k=>k!=='channel'));
+  assert.deepEqual(final.order.complete, Object.keys(adsSteps).filter(k=>k!=='channel' && k!=='activate'));
   assert.deepEqual(final.order.campaign, campaign);
   assert.equal((await ad.card()).listId, board.lists[2].id);
   assert.ok((await ad.card()).completedAt);
@@ -835,7 +835,7 @@ test("Ads · fila completa só conclui após pagamento, tags e campanha pausada,
     orderId: ad.id, dailyBudget: 30,
   });
   const nodes = await steps();
-  assert.deepEqual(nodes.map(n => n.title.split("\n")[0]), Object.keys(adsSteps).filter(k=>k!=="channel").map(k => "✓ " + adsSteps[k]));
+  assert.deepEqual(nodes.map(n => n.title.split("\n")[0]), Object.keys(adsSteps).filter(k=>k!=="channel" && k!=="activate").map(k => "✓ " + adsSteps[k]));
   assert.deepEqual(nodes.filter(n => n.link).map(n => n.link), [published.link, "https://youtu.be/" + adVideo.videoId, campaign.url]);
   await assert.rejects(ad.send("campaign", consent), { status: 409 });
   await refreshAds();
@@ -1574,4 +1574,207 @@ test("Fim da atividade · erro de push preserva o sininho e inatividade inicial 
   await checkIdleAgents(later());
   assert.equal(failed.mock.callCount(),1);
   assert.equal((await listAgentAlerts(id)).unread,1);
+});
+
+async function adsAtChannel(t) {
+  const api = mockAdsNetwork(t);
+  const {id}=await setup();
+  const branch=await adsBranch(id);
+  const ad=await adsTask(id,{...automaticBrief,branchId:branch.id});
+  await ad.send("account", detectedAccount);
+  await refreshAds();
+  const wait=await ad.read();
+  assert.equal(nextStep(wait.order),"channel");
+  return {id,ad,api,wait,branch};
+}
+
+test("Excluir ordem Ads · devolve o domínio, arquiva só a pendência pessoal vinculada e impede execução depois", async t=>{
+  const {id,ad,wait}=await adsAtChannel(t);
+  const {deleteAdsOrder}=lib("ads-delete");
+  const payload={cardId:ad.id,version:wait.version,confirmed:true};
+  const zone=wait.order.domainZone;
+  await assert.rejects(deleteAdsOrder(await user(),payload),{status:404});
+  await assert.rejects(deleteAdsOrder(id,{...payload,confirmed:false}),{status:400});
+  await assert.rejects(deleteAdsOrder(id,{...payload,version:ad.initial.version}),{status:409});
+  assert.deepEqual(await deleteAdsOrder(id,payload),{zone,available:true});
+  assert.equal(await prisma.card.findUnique({where:{id:ad.id}}),null);
+  assert.ok((await prisma.card.findUnique({where:{id:wait.order.channelTask.cardId}})).archivedAt);
+  await assert.rejects(ad.read(),{status:404});
+  const domains=lib("ads-domains");
+  assert.equal((await domains.listDomains(id)).find(d=>d.zone===zone).state,"available");
+  const later=await prisma.$transaction(tx=>domains.reserveDomain(tx,id,"ads-another"));
+  assert.equal(later.zone,zone);
+  assert.notEqual(later.host,wait.order.domain);
+  await assert.rejects(deleteAdsOrder(id,payload),{status:404});
+  await domains.assertDomain(id,{id:"ads-another",domain:later.host});
+});
+test("Excluir ordem Ads · não libera uma reserva em execução e respeita o bloqueio do domínio",async t=>{
+  const {id,ad,wait}=await adsAtChannel(t);
+  const {deleteAdsOrder}=lib("ads-delete");
+  const change=status=>prisma.agentJob.update({where:{cardId:ad.id},data:{status}});
+  const remove=async()=>deleteAdsOrder(id,{cardId:ad.id,confirmed:true,version:(await ad.read()).version});
+  await change("adsBusy");
+  await assert.rejects(remove(),{status:409});
+  await change("ads");
+  await setDomainEnabled(id,wait.order.domainId,false);
+  await repo.completeCard(id,wait.order.channelTask.cardId);
+  assert.equal((await remove()).available,false);
+  assert.equal((await lib("ads-domains").listDomains(id))[0].state,"blocked");
+  assert.equal((await prisma.card.findUnique({where:{id:wait.order.channelTask.cardId}})).archivedAt,null);
+});
+
+async function adsAtRun(t) {
+  const {id,ad,wait,api,branch}=await adsAtChannel(t);
+  await repo.completeCard(id,wait.order.channelTask.cardId);
+  await refreshAds();
+  const identity={cardId:ad.id,customerId:detectedAccount.detectedId,profileNo:detectedAccount.profileNo};
+  const order=await ad.send("video",{...identity,confirmed:true,manual:true,videoId:adVideo.videoId});
+  assert.equal(nextStep(order.order),"goals");
+  const image=await require("sharp")({create:{width:128,height:128,channels:3,background:"black"}}).png().toBuffer();
+  api.page.mock.mockImplementation(async()=>({page:published,logo:"data:image/png;base64,"+image.toString("base64")}));
+  const tag=t.mock.method(lib("ads-page"),"installPageView",async()=>{});
+  const run=lib("ads-run");
+  const prepare=async (extra={})=>run.prepareRun(id,{...identity,version:(await ad.read()).version,commercial:true,...extra});
+  const call=(action,fields)=>run.executeRun({...identity,...fields,action},"Bearer "+(fields.ticket||fields.runToken));
+  const claim=async grant=>{
+    const result=await call("claim",grant);
+    assert.match(result.script,/^\/\/ Onerundred · Google Ads/);
+    assert.ok(!result.script.includes(grant.ticket));
+    const tokens=[...new Set(result.script.match(/[a-zA-Z0-9_-]{43}/g))];
+    assert.equal(tokens.length,1);
+    return {ticket:tokens[0]};
+  };
+  return {id,ad,wait,api,branch,identity,prepare,call,claim,run,order,tag};
+}
+
+test("Conector Ads · só a ordem correta resgata e inicia uma vez, sem credenciais no cartão",async t=>{
+  const {id,ad,identity,prepare,call,claim,run,order,tag}=await adsAtRun(t);
+  assert.equal(order.order.executionRequested,true);
+  await assert.rejects(prepare({commercial:false}),{status:400});
+  await assert.rejects(prepare({profileNo:"120"}),{status:409});
+  await assert.rejects(run.prepareRun(await user(),{...identity,version:order.version,commercial:true}),{status:404});
+  const starts=await Promise.allSettled([prepare(),prepare()]);
+  const winners=starts.filter(x=>x.status==="fulfilled");
+  assert.equal(winners.length,1);
+  const grant=winners[0].value;
+  assert.equal((await ad.read()).status,"adsBusy");
+  assert.ok(!JSON.stringify(await ad.read()).includes(grant.ticket));
+  assert.equal((await ad.read()).order.run,undefined);
+  await assert.rejects(run.executeRun({...grant,action:"claim"},""),{status:403});
+  for(const extra of [{profileNo:"115"},{customerId:"1234567890"},{ticket:"x".repeat(43)}])
+    await assert.rejects(call("claim",{...grant,...extra}));
+  const session=await claim(grant);
+  await assert.rejects(claim(grant));
+  await assert.rejects(call("start",grant));
+  const start=await call("start",session);
+  assert.equal(start.stage,"both");
+  assert.ok(start.plan.logo);
+  assert.equal(start.plan.creative.headlines.length,5);
+  await assert.rejects(call("start",session));
+  await assert.rejects(run.connectorFailed(id,grant));
+  const finish={runToken:start.runToken,purchase:"100",pageView:"200",campaignId:"300",status:"PAUSED",pageViewConversionId:"123456789",pageViewLabel:"AbC-D_efG-h12_34-567"};
+  await assert.rejects(call("finish",{...finish,pageViewLabel:"<script>"}));
+  await assert.rejects(call("finish",{...finish,status:"ENABLED"}));
+  await assert.rejects(call("finish",{...finish,pageView:"100"}));
+  assert.equal((await call("finish",finish)).ok,true);
+  await assert.rejects(call("finish",finish));
+  const paused=await ad.read();
+  assert.equal(paused.order.campaign.status,"PAUSED");
+  assert.equal(paused.order.pageViewInstalled,true);
+  assert.equal(tag.mock.callCount(),1);
+  assert.deepEqual(tag.mock.calls[0].arguments[1],{conversionId:"123456789",label:"AbC-D_efG-h12_34-567"});
+  assert.equal(nextStep(paused.order),"billing");
+  assert.equal(paused.status,"ads");
+  assert.equal((await ad.card()).completedAt,null);
+  await assert.rejects(prepare());
+  for(const extra of [{paymentReady:false},{tagsReady:false},{activate:false},{dailyBudget:35}]){
+    const pending=await ad.send("billing",{paymentReady:true,tagsReady:true,activate:true,dailyBudget:30,...extra});
+    assert.equal(nextStep(pending.order),"billing");
+  }
+  const approved=await ad.send("billing",{paymentReady:true,tagsReady:true,activate:true,dailyBudget:30});
+  assert.equal(nextStep(approved.order),"activate");
+  assert.equal(approved.status,"ads");
+  await assert.rejects(lib("ads-delete").deleteAdsOrder(id,{cardId:ad.id,confirmed:true,version:approved.version}));
+  const activation=await call("start",await claim(await prepare()));
+  assert.equal(activation.stage,"activate");
+  assert.equal(activation.plan.campaignId,"300");
+  assert.equal(activation.plan.logo,undefined);
+  const proof={...finish,status:"ENABLED",runToken:activation.runToken};
+  await assert.rejects(call("finish",{...proof,campaignId:"322"}));
+  assert.equal((await call("finish",proof)).ok,true);
+  assert.equal((await ad.read()).status,"done");
+  assert.equal((await ad.read()).order.campaign.status,"ENABLED");
+  assert.ok((await ad.card()).completedAt);
+  await assert.rejects(prepare());
+});
+
+test("Conector Ads · não repete operação sem retorno, expira e revoga autorizações antigas",async t=>{
+  const {id,ad,prepare,claim,call,run}=await adsAtRun(t);
+  const grant=await prepare();
+  const session=await claim(grant);
+  await run.connectorFailed(id,grant);
+  assert.equal((await ad.read()).order.executionError,true);
+  await assert.rejects(call("start",session));
+  const grant2=await prepare();
+  const start=await call("start",await claim(grant2));
+  await call("failed",{runToken:start.runToken});
+  const stopped=await ad.read();
+  assert.equal(stopped.status,"ads");
+  assert.equal(stopped.order.executionError,true);
+  await assert.rejects(call("failed",{runToken:start.runToken}));
+  const expired=await prepare();
+  await prisma.agentJob.update({where:{cardId:ad.id},data:{updatedAt:new Date(Date.now()-660_000)}});
+  await assert.rejects(call("claim",expired));
+  await refreshAds();
+  assert.equal((await ad.read()).order.executionError,true);
+  assert.equal((await ad.read()).order.run,undefined);
+});
+
+
+test("PageView no Easefy · repete só a instalação e impede ativação com publicação incerta",async t=>{
+  const {id,ad,prepare,call,claim,run,tag}=await adsAtRun(t);
+  const {runToken}=await call("start",await claim(await prepare()));
+  tag.mock.mockImplementationOnce(async()=>{throw Error("sem confirmação");});
+  const result={runToken,purchase:"100",pageView:"200",campaignId:"3111",status:"PAUSED",
+    pageViewConversionId:"123456789",pageViewLabel:"AbC-D_efG-h12_34-567"};
+  await call("finish",result);
+  const paused=await ad.read();
+  assert.equal(paused.order.executionError,true);
+  assert.equal(paused.order.pageViewInstalled,undefined);
+  assert.equal(paused.order.campaign.id,"3111");
+  const early=await ad.send("billing",{paymentReady:true,tagsReady:true,activate:true,dailyBudget:30});
+  assert.equal(nextStep(early.order),"billing");
+  assert.equal(early.order.activationApproval,undefined);
+  await assert.rejects(prepare());
+  const input={cardId:ad.id,version:early.version};
+  await assert.rejects(run.retryPageView(await user(),input));
+  const ok=await run.retryPageView(id,input);
+  assert.equal(ok.order.pageViewInstalled,true);
+  assert.equal(ok.order.executionError,undefined);
+  assert.equal(nextStep(ok.order),"billing");
+  assert.equal(tag.mock.callCount(),2);
+  assert.equal(ok.order.campaign.id,"3111");
+  await assert.rejects(run.retryPageView(id,{...input,version:ok.version}));
+});
+
+test("PageView no Easefy · usa a página vinculada, ID AW e rótulo sem enviar o script ao serviço", async t=>{
+  const env=process.env.EASEFY_AQUECIMENTO_API_KEY;
+  process.env.EASEFY_AQUECIMENTO_API_KEY="efy_"+"p".repeat(43);
+  t.after(()=>{if(env===undefined) delete process.env.EASEFY_AQUECIMENTO_API_KEY; else process.env.EASEFY_AQUECIMENTO_API_KEY=env;});
+  const send=lib("ads-page").installPageView;
+  const o={domain:"store.exemplo.shop",page:{...adPage,link:"https://store.exemplo.shop/store"}};
+  const tag={conversionId:"1234567890",label:"Ab-cD_3"};
+  const request=t.mock.method(global,"fetch",async(url,init)=>{
+    assert.equal(url,"https://preview.invalid/api/v1/aquecimento/"+o.page.id+"/pageview");
+    assert.equal(init.method,"POST");
+    const data=JSON.parse(init.body);
+    assert.deepEqual(data,{dominio:o.domain,idConversao:"AW-1234567890",rotuloConversao:"Ab-cD_3"});
+    return Response.json({id:o.page.id,...data,instalado:true});
+  });
+  await send(o,tag);
+  await assert.rejects(send(o,{...tag,label:"outro/rotulo"}));
+  await assert.rejects(send({...o,domain:"outra.shop"},tag));
+  assert.equal(request.mock.callCount(),1);
+  request.mock.mockImplementationOnce(async()=>Response.json({id:o.page.id,dominio:o.domain,idConversao:"AW-1234567890",rotuloConversao:"outro",instalado:true}));
+  await assert.rejects(send(o,tag));
 });
