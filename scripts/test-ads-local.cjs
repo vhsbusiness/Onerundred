@@ -55,7 +55,7 @@ function setup(args = allowed, opts = {}) {
       });
     }
   }
-  const connector = createConnector(args, { request, Socket, apiKey: opts.key, sleep: async () => {} });
+  const connector = createConnector(args, { request, Socket, apiKey: opts.key, sleep: opts.sleep || (async () => {}) });
   async function send(overrides = {}) {
     const headers = { origin: ORIGIN, host: HOST, "content-type": "application/json", "x-onerundred-local": "1", ...overrides.headers };
     const req = Readable.from((overrides.chunks ?? [overrides.body ?? '{"profileNo":"114"}']).map(x => Buffer.from(x)));
@@ -445,13 +445,19 @@ function scriptPage(options = {}) {
   }
   const newScript = button(options.toolbar ? "Criar um novo script" : "Novo script", openEditor);
   const addMenu = { ...visible, contains: node => node === newScript };
-  const confirmButton = { ...visible, innerText: "Executar", click() { events.push("Confirmar execução"); stage = "confirmed"; } };
+  const confirmButton = { ...visible, innerText: options.choice || "Executar", click() { events.push("Confirmar execução"); stage = "confirmed"; } };
+  let closing=options.closing || 0;
   const dialog = {
     ...visible,
     getAttribute: key => key === "aria-label" ? options.dialog : null,
     querySelectorAll: () => options.duplicateConfirm ? [confirmButton, { ...confirmButton }] : [confirmButton],
   };
+  const popup=button("Novo script",()=>{stage="menu";});
+  popup.getAttribute=key=>key==="aria-haspopup"?"menu":null;
+  if(options.sameLabel) newScript.closest=s=>s.includes('[role="menu"]')?{}:null;
   function controls() {
+    if(options.sameLabel && stage==="initial")return [popup];
+    if(options.sameLabel && stage==="menu")return [popup, newScript, button("Começar com um modelo")];
     if (stage === "initial") {
       const add = button(options.toolbar ? "+" : "Adicionar script", () => {
         if (options.direct) openEditor();
@@ -467,6 +473,7 @@ function scriptPage(options = {}) {
     }
     if (stage === "menu") return [newScript];
     const run = button("Executar",()=>{stage="submitted";});
+    if (options.authOnBlank && !events.includes("set")) return [button("Autorizar"),run];
     if (auth>0) {
       events.push("waiting");
       auth--;
@@ -495,10 +502,15 @@ function scriptPage(options = {}) {
       return title;
     },
     querySelectorAll(selector) {
+      if(options.authOnBlank && selector.startsWith('input[aria-label]') && stage==="editor")
+        return [{...visible, value:options.scriptName||"Script sem nome",getAttribute: k=>k==="aria-label"?"Nome do script:":null}];
       if (options.named && selector.includes('[role="listbox"]')) return menu ? [customers] : [];
       if (options.named && selector.includes('[aria-haspopup]')) return [avatar];
       if (selector.includes('[role="dialog"]')) {
         if (menu && options.accountDialog) return [customers];
+        if (options.realDialog || closing-- > 0) return [{...visible,innerText:"Aviso de conta"}];
+        if (options.shells) return [{...visible,innerText:"",getBoundingClientRect:()=>({width:0,height:0})},
+           {...visible,innerText:"",querySelector:()=>null}];
         if (stage === "menu" && options.menuDialog) return [addMenu];
         if (stage === "submitted" && options.dialog && delayConfirm-- <= 0) return [dialog];
         return [];
@@ -514,7 +526,7 @@ function scriptPage(options = {}) {
   const context = { location, document, URLSearchParams };
   let step;
   const c = setup(orderMode,{
-    responses:[active,Response.json(claimed)],evaluate: (source, id, command) => {
+    sleep: options.sleep, responses:[active,Response.json(claimed)],evaluate: (source, id, command) => {
       if (command.method==="Runtime.callFunctionOn") {
         assert.equal(command.params.objectId,"attached-editor");
         const input=command.params.arguments?.[0]?.value;
@@ -531,6 +543,41 @@ function scriptPage(options = {}) {
   });
   return { ...c, events, value:()=>value, menuOpen:()=>menu };
 }
+
+test("/execute · ignora recipientes vazios e aguarda a saída do seletor sem aceitar diálogo real",async()=>{
+  for(const realDialog of [true,false]){
+    const c=scriptPage({named:true,accountDialog:true,sameLabel:true,realDialog,closing:3,shells:true,authOnBlank:true});
+    const res=await c.send(execution);
+    assert.equal(res.status,realDialog?502:200);
+    if(realDialog) assert.deepEqual(c.events,[]);
+    else assert.deepEqual(c.events,["Novo script","Novo script","set","Executar"]);
+  }
+});
+
+test("/execute · prepara Script sem nome antes de solicitar autorização, sem clicar em Autorizar",async()=>{
+  for(const scriptName of ["Script sem nome","Minha conta"]){
+    const c=scriptPage({authOnBlank:true,scriptName,auth:5,named:true,toolbar:true,direct:true});
+    const r=await c.send(execution);
+    assert.ok(!c.events.includes("Autorizar"));
+    if (scriptName==="Minha conta") {
+      assert.equal(r.body.code,"editor");
+      assert.deepEqual(c.events,["+"]);
+    } else {
+      assert.equal(r.status,200);
+      assert.equal(c.events[1],"set");
+      assert.equal(c.events.at(-1),"Executar");
+      assert.ok(c.events.includes("waiting"));
+    }
+  }
+});
+
+test("/execute · reconhece o pop-up Novo script e a opção homônima sem repetir o primeiro clique",async()=>{
+  const c=scriptPage({named:true,sameLabel:true,dismissOnAvatar:true,accountDialog:true,
+    destination:"https://ads.google.com/aw/bulk/scripts/new?ocid=1"});
+  const response=await c.send(execution);
+  assert.equal(response.status,200);
+  assert.deepEqual(c.events,["Novo script","Novo script","set","Executar"]);
+});
 
 test("/execute · em uma conta com nome mantém aberto o menu de criação até escolher Novo script",async()=>{
   const c=scriptPage({named:true,toolbar:true,dismissOnAvatar:true,accountDialog:true,menuDialog:true});
@@ -606,6 +653,31 @@ test("/execute · ignora botão + sem contexto ou duplicado e editor salvo, sem 
     assert.equal((await c.send(execution)).body.code, "editor");
     assert.ok(!c.events.includes("set"));
     if (!options.destination) assert.deepEqual(c.events, []);
+  }
+});
+
+test("/execute · não faz pausas longas entre controles prontos no editor", async () => {
+  const delays = [];
+  const c = scriptPage({dialog:"Executar script?",sleep: async ms=>{delays.push(ms);}});
+  assert.equal((await c.send(execution)).body.submitted, true);
+  assert.equal(c.events.filter(x=>x==="Confirmar execução").length,1);
+  assert.ok(delays.filter(ms=>ms===500).length < 2, JSON.stringify(delays));
+});
+
+test("/execute · a escolha entre visualização e execução só aceita o par exato no script vinculado", async () => {
+  const dialog = "Visualizar antes de executar?", choice = "Executar sem visualizar";
+  for (const options of [{ dialog, choice }, { dialog:"Preview before running?", choice:"Run without preview" }]) {
+    const c = scriptPage(options);
+    assert.deepEqual((await c.send(execution)).body, { ...ok, submitted: true });
+    assert.equal(c.events.filter(x => x === "Confirmar execução").length, 1);
+  }
+  for (const options of [
+    { dialog, choice:"Visualizar" }, {dialog:"Excluir script?", choice}, {dialog, choice, switchOnConfirm:true},
+    { dialog, choice, duplicateConfirm:true }, { dialog, choice:"Executar" },
+  ]) {
+    const c = scriptPage(options);
+    assert.equal((await c.send(execution)).body.code, "uncertain");
+    assert.ok(!c.events.includes("Confirmar execução"));
   }
 });
 

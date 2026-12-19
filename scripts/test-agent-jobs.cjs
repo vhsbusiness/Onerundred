@@ -1902,3 +1902,101 @@ test("PageView no Easefy · usa a página vinculada, ID AW e rótulo sem enviar 
   request.mock.mockImplementationOnce(async()=>Response.json({id:o.page.id,dominio:o.domain,idConversao:"AW-1234567890",rotuloConversao:"outro",instalado:true}));
   await assert.rejects(send(o,tag));
 });
+
+test("Fim da atividade · retomadas do AdsPower preservam o ciclo até o trabalho terminar", async t => {
+  const { id, ad, prepare, claim, call, run } = await adsAtRun(t);
+  const { sent } = await pushDevices(t, id);
+  const { checkIdleAgents, listAgentAlerts, beginAgentRequest, endAgentRequest } = notices();
+  for (const code of ["busy", "unavailable", "editor"]) {
+    const grant = await prepare();
+    if (code === "editor") await claim(grant);
+    const retry = await run.connectorFailed(id, { ...grant, code });
+    assert.ok(retry.retryAfterMs);
+    const { order } = await ad.read();
+    assert.ok(order.retryAt);
+    await checkIdleAgents(new Date(order.retryAt - 500));
+    await checkIdleAgents(new Date(order.retryAt + 5_000));
+    assert.equal(sent.length, 0);
+    assert.equal((await listAgentAlerts(id)).unread, 0);
+  }
+  const { runToken } = await call("start", await claim(await prepare()));
+  await checkIdleAgents(later());
+  assert.equal(sent.length, 0);
+  await call("finish", {
+    runToken, purchase: "100", pageView: "200", campaignId: "3111", status: "PAUSED",
+    pageViewConversionId: "123456789", pageViewLabel: "AbC-D_efG-h12_34-567",
+  });
+  await Promise.all([checkIdleAgents(later()), checkIdleAgents(later())]);
+  assert.equal(sent.length, 1);
+  assert.equal((await listAgentAlerts(id)).unread, 1);
+  const request = await beginAgentRequest(id);
+  await endAgentRequest(id, request);
+  await checkIdleAgents(later());
+  assert.equal(sent.length, 2);
+  assert.notEqual(sent[0].tag, sent[1].tag);
+});
+
+test("Fim da atividade · abandono da retomada do AdsPower expira e não segura o aviso de outro administrador", async t => {
+  const { id, prepare, run } = await adsAtRun(t);
+  const { sent } = await pushDevices(t, id);
+  const { id: other } = await setup();
+  const { checkIdleAgents, listAgentAlerts, beginAgentRequest, endAgentRequest } = notices();
+  const grant = await prepare();
+  await run.connectorFailed(id, { ...grant, code: "unavailable" });
+  const request = await beginAgentRequest(other);
+  await endAgentRequest(other, request);
+  await checkIdleAgents(later());
+  assert.equal(sent.length, 0);
+  assert.equal((await listAgentAlerts(other)).unread, 1);
+  await checkIdleAgents(later(120_000));
+  await checkIdleAgents(later(180_000));
+  assert.equal(sent.length, 1);
+  assert.equal((await listAgentAlerts(id)).unread, 1);
+});
+
+test("Fim da atividade · abrir e reabrir Scripts sem execução não arma outro aviso", async t => {
+  const { id, ad, prepare, claim, run, call } = await adsAtRun(t);
+  const { sent } = await pushDevices(t, id);
+  const { checkIdleAgents, listAgentAlerts } = notices();
+  // O trabalho anterior (inclusive o envio do vídeo) já teve o seu aviso.
+  await checkIdleAgents(later());
+  assert.equal(sent.length, 1);
+  for (const code of ["busy", "editor", "editor", "editor", "editor", "authorization", "identity"]) {
+    await ad.read();
+    const grant = await prepare();
+    if (code !== "busy") await claim(grant);
+    await run.connectorFailed(id, { ...grant, code });
+    await checkIdleAgents(later(120_000));
+    assert.equal(sent.length, 1);
+    assert.equal((await listAgentAlerts(id)).unread, 1);
+  }
+  const { runToken } = await call("start", await claim(await prepare()));
+  await checkIdleAgents(later());
+  assert.equal(sent.length, 1);
+  await call("finish", {
+    runToken, purchase: "100", pageView: "200", campaignId: "3111", status: "PAUSED",
+    pageViewConversionId: "123456789", pageViewLabel: "AbC-D_efG-h12_34-567",
+  });
+  await checkIdleAgents(later());
+  await checkIdleAgents(later());
+  assert.equal(sent.length, 2);
+  assert.equal((await listAgentAlerts(id)).unread, 2);
+});
+
+test("Fim da atividade · validação rejeitada antes do início não avisa, falha após início avisa uma vez", async t => {
+  const { id, prepare, claim, call, api } = await adsAtRun(t);
+  const { sent } = await pushDevices(t, id);
+  const { checkIdleAgents } = notices();
+  await checkIdleAgents(later());
+  assert.equal(sent.length, 1);
+  const session = await claim(await prepare());
+  api.page.mock.mockImplementationOnce(async () => ({ page: { link: "" } }));
+  await assert.rejects(call("start", session));
+  await checkIdleAgents(later());
+  assert.equal(sent.length, 1);
+  const { runToken } = await call("start", await claim(await prepare()));
+  await call("failed", { runToken });
+  await checkIdleAgents(later());
+  await checkIdleAgents(later());
+  assert.equal(sent.length, 2);
+});

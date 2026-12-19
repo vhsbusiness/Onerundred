@@ -88,6 +88,11 @@ function simulator(overrides = {}) {
           campaign: { ...campaign, id: "789", resourceName: account + "/campaigns/789" },
           campaignBudget: { amountMicros: "30000000" },
         });
+        const update = op.conversionActionOperation?.update;
+        if (update && !state.failed && !state.ignoreUpdate) {
+          const target = state.actions.find(a => a.resourceName === update.resourceName);
+          target.primaryForGoal = update.primaryForGoal;
+        }
         const goal = goals.find(g => g.category === action?.category);
         if (goal && !state.failed) state.actions.push({ ...goal, ...action });
         return { isSuccessful: () => !state.failed, getResourceName: () => goal?.resourceName || account + "/campaigns/789" };
@@ -150,7 +155,9 @@ test("Scripts Ads · bloqueia alteração de metas ambíguas e de conta em uso",
   for (const overrides of [
     { actions: [...goals, goals[0]] },
     { actions: [{ ...goals[0], primaryForGoal: false }] },
-    { actions: [{ ...goals[1], primaryForGoal: true }] },
+    { actions: [{ ...goals[1], primaryForGoal: true }], active: true },
+    { actions: [goals[1], { ...goals[1], primaryForGoal: true }] },
+    { actions: [{ ...goals[1], primaryForGoal: undefined }] },
     { actions: [{ ...goals[1], ownerCustomer: "customers/9876543210" }] },
     { actions: [], active: true },
   ]) {
@@ -667,5 +674,56 @@ test("Retomada com PageView · somente a ordem automática aprovada pode prescin
   ]) {
     assert.throws(() => buildAutomaticAdsScript({ ...o, ...patch }, ticket));
     assert.throws(() => automaticCampaignPlan({ ...o, ...patch }, image));
+  }
+});
+
+test("Metas · reaproveita PageView primária como secundária sem duplicá-la ou alterar a Compra", async () => {
+  const plan = automaticCampaignPlan(beforeGoals, await logo());
+  const script = buildAutomaticAdsScript(beforeGoals, ticket);
+  for (const hasPurchase of [true, false]) {
+    const page = { ...goals[1], primaryForGoal: true, name: "Visita existente" };
+    const s = simulator({ actions: [...(hasPurchase ? [{ ...goals[0] }] : []), page] });
+    const api = connection({ ...session, stage: "both", plan });
+    s.run(script, api);
+    const ops = s.batches[0].batch.map(op => op.conversionActionOperation);
+    assert.deepEqual(ops.filter(op => op.update), [{
+      update: { resourceName: goals[1].resourceName, primaryForGoal: false }, updateMask: "primary_for_goal",
+    }]);
+    assert.deepEqual(ops.filter(op => op.create).map(op => [op.create.category, op.create.primaryForGoal]),
+      hasPurchase ? [] : [["PURCHASE", true]]);
+    assert.deepEqual(page, { ...goals[1], name: "Visita existente" });
+    assert.equal(s.state.actions.length, 2);
+    assert.deepEqual(api.requests[1].body, {
+      ...binding, action: "finish", runToken, purchase: "100", pageView: "200", ...pageTag, campaignId: "789", status: "PAUSED",
+    });
+    s.run(buildAdsScript(order, "goals"));
+    assert.equal(s.batches.length, 2);
+    assert.equal(s.calls.filter(call => call.query.includes("conversion_action.tag_snippets")).length, 1);
+  }
+});
+
+test("Metas · mudança de PageView sem confirmação não permite criar ou ativar campanha", async () => {
+  const image = await logo();
+  const page = { ...goals[1], primaryForGoal: true };
+  for (const patch of [{ failed: true }, { ignoreUpdate: true }]) {
+    const s = simulator({ ...patch, actions: [goals[0], { ...page }] });
+    const api = connection({ ...session, stage: "both", plan: automaticCampaignPlan(beforeGoals, image) });
+    assert.throws(() => s.run(buildAutomaticAdsScript(beforeGoals, ticket), api));
+    assert.deepEqual(s.batches.map(item => item.batch.length), [1]);
+    assert.deepEqual(api.requests.map(item => item.body.action), ["start", "failed"]);
+    assert.deepEqual(s.state.campaigns, []);
+    assert.ok(s.calls.every(call => !call.query.includes("conversion_action.tag_snippets")));
+  }
+  const preview = simulator({ preview: true, actions: [goals[0], { ...page }] });
+  preview.run(buildAdsScript(order, "goals"));
+  assert.deepEqual(preview.batches, []);
+  for (const stage of ["campaign", "activate"]) {
+    const o = stage === "activate" ? approvedOrder : source;
+    const plan = { ...automaticCampaignPlan(o, image), campaignId: "789", ...pageTag };
+    const s = simulator({ actions: [goals[0], { ...page }] });
+    const api = connection({ ...session, stage, plan });
+    assert.throws(() => s.run(buildAutomaticAdsScript(o, ticket), api));
+    assert.deepEqual(s.batches, []);
+    assert.deepEqual(api.requests.map(item => item.body.action), ["start", "failed"]);
   }
 });

@@ -73,7 +73,6 @@ export async function prepareRun(userId: string, input: Input) {
     },
   });
   if (!saved.count) throw invalid();
-  await noteAgentWork(userId);
   return { ...binding(o), ticket };
 }
 
@@ -159,6 +158,9 @@ async function start(session: Session) {
   if (activating && (!o.pageViewTag || (!autoActivation(o) && !o.activationApproval))) throw invalid();
   await transition(session, activating ? "Ativando a campanha autorizada no Google Ads." :
     "Conferindo conversões e criando a campanha pausada no Google Ads.");
+  // Abrir ou reabrir o editor só reserva a ordem. O aviso de parada passa a
+  // valer quando o Google pede o plano e a execução é confirmada no servidor.
+  await noteAgentWork(userId);
   return {
     orderId: o.id, customerId: o.customerId, profileNo: o.profileNo, stage: run.stage, runToken,
     plan: activating ? {

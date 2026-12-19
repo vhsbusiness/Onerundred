@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Prisma } from "@/generated/prisma/client";
+import { pendingAdsRetry } from "./agent-activity";
 import { agentOwner } from "./agent-board";
 import { prisma } from "./db";
 import { ApiError } from "./errors";
@@ -65,17 +66,28 @@ async function finishCycle(userId: string, id: string, now: Date) {
       where: { ...requests, sentAt: { lte: new Date(now.getTime() - 90_000) } },
     });
     if (await tx.notificationLog.findFirst({ where: requests, select: { id: true } })) return;
-    const busy = await tx.agentJob.findFirst({
+    // Consulte a execução e as pausas do conector no mesmo instante. Separar as
+    // consultas perderia uma ordem que muda de adsBusy para ads entre as duas.
+    const jobs = await tx.agentJob.findMany({
       where: {
         card: { archivedAt: null, list: { board: agentOwner(userId) } },
         OR: [
           { status: { in: ["running", "generating", "adsBusy", "queued", "adsQueued"] } },
           { status: "ads", options: { contains: '"poll":"' } },
+          { status: "ads", options: { contains: '"retryAt":' } },
         ],
       },
-      select: { cardId: true },
+      select: { status: true, options: true },
     });
-    if (busy) return;
+    for (const job of jobs) {
+      if (job.status !== "ads") return;
+      try {
+        const order = JSON.parse(job.options);
+        if (order?.poll || pendingAdsRetry(order, now.getTime())) return;
+      } catch {
+        // Uma ordem ilegível não pode bloquear os avisos das demais.
+      }
+    }
     const updated = await tx.notificationLog.updateMany({
       where: key, data: { type: unread, period: id, sentAt: now },
     });

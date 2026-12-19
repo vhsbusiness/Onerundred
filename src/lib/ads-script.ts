@@ -129,7 +129,7 @@ const common = String.raw`
       c.currencyCode !== "BRL" || !c.conversionTrackingSetting || c.conversionTrackingSetting.googleAdsConversionCustomer !== base)
     throw Error("Confira a conta habilitada em BRL e as conversões locais. Não use uma conta gerente.");
 
-  function readGoals() {
+  function readGoals(allowPageViewChange = false) {
     const result = {};
     const actions = rows("SELECT conversion_action.resource_name, conversion_action.owner_customer, conversion_action.type, " +
       "conversion_action.origin, conversion_action.category, conversion_action.primary_for_goal, conversion_action.status " +
@@ -141,27 +141,35 @@ const common = String.raw`
       const match = /^customers\/(\d{10})\/conversionActions\/([1-9]\d{0,18})$/.exec(a.resourceName);
       const key = a.category === "PURCHASE" ? "purchase" : a.category === "PAGE_VIEW" ? "pageView" : "";
       if (!key || result[key] || !match || match[1] !== plan.customerId || a.ownerCustomer !== base ||
-          a.type !== "WEBPAGE" || a.primaryForGoal !== (key === "purchase"))
+          a.type !== "WEBPAGE" || typeof a.primaryForGoal !== "boolean" ||
+          (key === "purchase" ? !a.primaryForGoal : a.primaryForGoal && !allowPageViewChange))
         throw Error("Revise as ações de site sem duplicá-las. Compra deve ser primária e Visualização de página, secundária.");
+      if (key === "pageView" && a.primaryForGoal) result.primaryPageView = a.resourceName;
       result[key] = match[2];
     }
+    if (result.purchase && result.purchase === result.pageView) throw Error("Confira as conversões.");
     return result;
   }
-  const goals = readGoals();
 `;
 
 const goalsScript = String.raw`
   const actions = [];
   if (!goals.purchase) actions.push({name:"Onerundred - Compra", category:"PURCHASE", primaryForGoal:true, countingType:"MANY_PER_CLICK"});
   if (!goals.pageView) actions.push({name:"Onerundred - Visualização de página", category:"PAGE_VIEW", primaryForGoal:false, countingType:"ONE_PER_CLICK"});
-  if (actions.length) {
+  const operations = actions.map(action => ({conversionActionOperation:{create:{...action, type:"WEBPAGE", status:"ENABLED"}}}));
+  if (goals.primaryPageView) operations.push({conversionActionOperation:{
+    update:{resourceName:goals.primaryPageView, primaryForGoal:false}, updateMask:"primary_for_goal"
+  }});
+  if (operations.length) {
     if (rows("SELECT campaign.id FROM campaign WHERE campaign.status = 'ENABLED' LIMIT 1").length)
       throw Error("Conta com campanha ativa. Confira as metas manualmente para não afetar os lances.");
     if (preview) return;
-    commit(actions.map(action => ({conversionActionOperation:{create:{...action, type:"WEBPAGE", status:"ENABLED"}}})));
+    commit(operations);
   }
-  const saved = actions.length ? readGoals() : goals;
-  if (!saved.purchase || !saved.pageView) throw Error("Confira as ações no Google Ads antes de repetir.");
+  const saved = operations.length ? readGoals() : goals;
+  if (!saved.purchase || !saved.pageView || (goals.purchase && goals.purchase !== saved.purchase) ||
+      (goals.pageView && goals.pageView !== saved.pageView))
+    throw Error("Confira as ações no Google Ads antes de repetir.");
   receipt({orderId:plan.orderId, customerId:plan.customerId, action:"goals", purchase:saved.purchase, pageView:saved.pageView});
 `;
 
@@ -267,7 +275,7 @@ export function buildAdsScript(order: AdsOrder, action: "goals" | "campaign", lo
   const intro =
     action === "campaign"
       ? "// Oferta comercial sem publicidade política na UE. Campanha pausada, média diária de R$ 30."
-      : "// Confere as conversões do site e cria apenas as ações ausentes. Não registra eventos.";
+      : "// Cria as conversões ausentes e torna a Visualização de página secundária. Não registra eventos.";
   return [
     intro,
     "// Use a conta indicada. O modo de visualização não grava nem emite comprovante.",
@@ -275,6 +283,7 @@ export function buildAdsScript(order: AdsOrder, action: "goals" | "campaign", lo
     "  const plan = " + JSON.stringify(data) + ";",
     accountCheck,
     common,
+    action === "goals" ? "  const goals = readGoals(true);" : "  const goals = readGoals();",
     action === "goals" ? goalsScript : campaignScript,
     receipt,
   ].join("\n");
@@ -519,6 +528,7 @@ export function buildAutomaticAdsScript(order: AdsOrder, ticket: string): string
     automaticStart,
     automaticPlan,
     common,
+    '    const goals = readGoals(stage === "goals" || stage === "both");',
     pageViewTag,
     "    function ensureGoals() {",
     goalsScript,

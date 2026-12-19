@@ -21,6 +21,16 @@ const offers: Record<string, Activity> = {
   done: { state: "done", stage: "Oferta pronta" },
 };
 
+// O conector agenda em até 30 s. Damos margem ao temporizador de uma aba
+// em segundo plano, sem manter a ordem ativa para sempre se o Mac desconectar.
+const retryWindow = 60_000;
+export function pendingAdsRetry(order: AdsOrder | null, now = Date.now()) {
+  if (!order || order.executionError || order.campaign || order.automatic === false) return false;
+  const { retryAt } = order;
+  return typeof retryAt === "number" && Number.isSafeInteger(retryAt) &&
+    retryAt > now - retryWindow && retryAt <= now + retryWindow;
+}
+
 function adsActivity(status: AgentStatus, order: AdsOrder): Activity {
   if (status === "done") return { state: "done", stage: order.campaign?.status === "ENABLED" ? "Campanha ativada no Google Ads" : "Campanha criada e pausada" };
   const step = Array.isArray(order.complete) && nextStep(order);
@@ -32,8 +42,10 @@ function adsActivity(status: AgentStatus, order: AdsOrder): Activity {
   if (status === "adsBusy") return { state: "working", stage };
   if (status === "adsQueued") return { state: "queued", stage };
   if (order.poll === step) return { state: "external", stage };
+  if (status === "ads" && pendingAdsRetry(order))
+    return { state: "external", stage: stage + " · Retomando no AdsPower" };
   if (
-    status !== "ads" || order.executionError || ("run" in order && !!order.run) ||
+    status !== "ads" || order.executionError || order.retryAt || ("run" in order && !!order.run) ||
     (step === "channel" && (order.channelBlocked || !order.channelTask)) ||
     (step === "video" && !order.mp4Ready && !order.videoId && (order.uploadPending || order.videoFailure)) ||
     (order.automatic && ["page", "dns", "publish"].includes(step))

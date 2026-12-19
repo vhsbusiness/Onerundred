@@ -1,7 +1,7 @@
 // O controlador permanece na aba e no documento criados pelo conector.
 // O código é enviado uma vez como texto, nunca como uma expressão.
 function editorController(expected, customerOnPage) {
-  let stage = "create", openedMenu = false, checked, inserted, editor, menuPage, runPage, polls = 0;
+  let stage = "create", openedMenu = false, checked, inserted, editor, opener, menuPage, runPage, polls = 0;
   const visible = el => el.getClientRects().length > 0 && !el.closest?.('[inert], [aria-hidden="true"]');
   const all = selector => [...document.querySelectorAll(selector)].filter(visible);
   const label = el => (el.getAttribute("aria-label") || el.getAttribute("title") || el.innerText || "")
@@ -75,9 +75,14 @@ function editorController(expected, customerOnPage) {
         !sameText(model(editor).getValue(), inserted)) return "uncertain";
     const dialog = dialogs[0];
     const heading = dialog.getAttribute("aria-label") || dialog.querySelector?.('[role="heading"], h1, h2, h3')?.innerText || "";
-    if (!/^(?:executar (?:o |este )?script|run (?:this |the )?script)\??$/i.test(heading.trim())) return "uncertain";
+    const title = heading.replace(/\s+/g, " ").trim();
+    const choice = /^visualizar antes de executar\?$/i.test(title) ? /^executar sem visualizar$/i
+      : /^preview before running\?$/i.test(title) ? /^run without preview$/i
+      : /^(?:executar (?:o |este )?script|run (?:this |the )?script)\??$/i.test(title)
+        ? /^(?:run|run script|executar|executar script)$/i : null;
+    if (!choice) return "uncertain";
     const confirm = unique([...dialog.querySelectorAll(actions)].filter(el =>
-      visible(el) && /^(?:run|run script|executar|executar script)$/i.test(label(el))));
+      visible(el) && choice.test(label(el))));
     if (confirm.length !== 1 || disabled(confirm[0])) return "uncertain";
     stage = "submitted";
     confirm[0].click();
@@ -103,10 +108,19 @@ function editorController(expected, customerOnPage) {
     const buttons = commands();
     const auth = [...buttons, ...all('a, [role="link"]')].some(el =>
       /^(?:(?:authorize|authorise|autorizar)(?: (?:now|agora|script|o script|o acesso|acesso))?|grant access|conceder acesso)$/i.test(label(el)));
-    const dialogs = all('[role="dialog"], [role="alertdialog"], dialog[open]');
-    if (auth) return "authorize";
+    // O Google Ads mantém contêineres de diálogo vazios mesmo fora de um modal.
+    // getClientRects() pode incluir esses recipientes com área zero.
+    const dialogs = all('[role="dialog"], [role="alertdialog"], dialog[open]').filter(el => {
+      const box = el.getBoundingClientRect?.();
+      if (box && (box.width <= 0 || box.height <= 0)) return false;
+      if (el.innerText !== "" || !el.querySelector || el.getAttribute("aria-modal") === "true") return true;
+      return !!el.querySelector('input, button, [role="button"], iframe, [role="alert"], [role="listbox"]');
+    });
+    // A faixa de autorização já fica visível no editor vazio. Primeiro prepare
+    // o código, para o Google mostrar ao usuário as permissões do script correto.
+    if (auth && (dialogs.length || (stage !== "blank" && stage !== "menu"))) return "authorize";
     if (stage === "confirm") return confirmation(dialogs);
-    if (dialogs.length && (stage !== "menu" || dialogs.length !== 1)) return "editor";
+    if (dialogs.length && (stage !== "menu" || dialogs.length !== 1)) return "wait";
     const nodes = editors();
     if (stage === "menu" && (!list || nodes.length)) {
       if (dialogs.length) return "editor";
@@ -114,8 +128,9 @@ function editorController(expected, customerOnPage) {
     }
     if (stage === "create" || stage === "menu") {
       if (!list || nodes.length) return "editor";
-      const fresh = unique(buttons.filter(el =>
-        /^(?:\+\s*)?(?:new script|novo script|criar (?:um )?novo script|create (?:a )?new script)$/i.test(label(el))));
+      const fresh = unique(buttons.filter(el => el !== opener &&
+        (stage !== "menu" || !/^(?:true|menu)$/i.test(el.getAttribute("aria-haspopup") || "")) &&
+        /^(?:(?:\+|add)\s*)?(?:new script|novo script|criar (?:um )?novo script|create (?:a )?new script)$/i.test(label(el))));
       if (dialogs.length && (fresh.length !== 1 || !dialogs[0].contains(fresh[0]))) return "editor";
       const targets = stage === "create" && !fresh.length ? unique(buttons.filter(isAdd)) : fresh;
       if (targets.length > 1) return "editor";
@@ -127,16 +142,19 @@ function editorController(expected, customerOnPage) {
       } else {
         const account = accountMatches();
         if (account) return account;
+        // Em português o botão da barra e o item interno podem se chamar
+        // "Novo script". É a mudança de tela que comprova a abertura do editor.
         menuPage = page();
+        opener = targets[0];
       }
-      stage = fresh.length ? "blank" : "menu";
+      stage = stage === "create" ? "menu" : "blank";
       targets[0].click();
       return "wait";
     }
     if (stage === "submitted" || nodes.length > 1 || (editor && nodes[0] !== editor)) return "editor";
     if (!nodes.length) return "wait";
     const names = all('input[aria-label],input[placeholder]').filter(el =>
-      /^(?:script name|nome do script)$/i.test(label(el) || el.placeholder));
+      /^(?:script name|nome do script)\s*:?$/i.test(label(el) || el.placeholder));
     if (list && !names.length) return "wait";
     const target = model(nodes[0]);
     if (!target || typeof target.getValue !== "function" || typeof target.setValue !== "function") return "wait";
@@ -144,7 +162,7 @@ function editorController(expected, customerOnPage) {
       /^(?:run|run script|run script now|executar|executar script|executar script agora|executar agora)$/i.test(label(el))));
     if (run.length > 1) return "editor";
     if (stage === "blank") {
-      if (names.length > 1 || names.some(el => !/^(?:untitled script|script sem título)?$/i.test(el.value.trim())) ||
+      if (names.length > 1 || names.some(el => !/^(?:untitled script|unnamed script|script sem título|script sem nome)?$/i.test(el.value.trim())) ||
           !/^\s*(?:function\s+main\s*\(\s*\)\s*\{\s*\}\s*;?)?\s*$/.test(target.getValue())) return "editor";
       const account = accountMatches();
       if (account) return account;
@@ -158,6 +176,7 @@ function editorController(expected, customerOnPage) {
       return sameText(target.getValue(), inserted) ? "wait" : "editor";
     }
     if (!sameText(target.getValue(), inserted)) return "editor";
+    if (auth) return "authorize";
     if (!run.length || disabled(run[0])) return "wait";
     if (stage === "run") {
       stage = "ready";
@@ -173,7 +192,7 @@ function editorController(expected, customerOnPage) {
 }
 
 async function submitNewScript(call, sleep, customerOnPage, { customerId, script }) {
-  let command = "wait", waits = 0, mayClick = false, clicked = false, sawAuth = false;
+  let command = "wait", waits = 0, consecutive = 0, mayClick = false, clicked = false, sawAuth = false;
   try {
     const result = await call("Runtime.evaluate", {
       expression: "(" + editorController.toString() + ")(" + JSON.stringify(customerId) + "," + customerOnPage.toString() + ")",
@@ -188,6 +207,7 @@ async function submitNewScript(call, sleep, customerOnPage, { customerId, script
         arguments: command === "insert" ? [{ value: script }] : [],
         returnByValue: true, silent: true, userGesture: false,
       });
+      consecutive = reply?.value === command ? consecutive + 1 : 1;
       command = reply?.value;
       if (command === "submitted") return command;
       if (command === "confirm") clicked = true;
@@ -197,8 +217,14 @@ async function submitNewScript(call, sleep, customerOnPage, { customerId, script
         if (clicked || command === "uncertain") return "uncertain";
         return command === "identity" ? command : "editor";
       }
-      if (!clicked && !sawAuth && ++waits > 90) break;
-      await sleep(command === "authorize" ? 1000 : 500);
+      // Reaja logo a controles disponíveis. Se a tela não mudar, retome o
+      // intervalo normal, preservando o tempo máximo de carga do editor.
+      const delay = command === "authorize" ? 1000
+        : command === "insert" || command === "ready" ? 0
+        : command === "confirm" ? (consecutive === 1 ? 100 : 600)
+        : consecutive <= 3 ? 100 : 500;
+      if (!clicked && !sawAuth && (waits += delay) > 45_000) break;
+      if (delay) await sleep(delay);
     }
   } catch {
     // Sem resposta do comando capaz de executar, não é seguro repetir.

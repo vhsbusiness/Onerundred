@@ -135,3 +135,20 @@ test("operador e subagente distinguem revisão, elaboração, análise e paleta 
   assert.match(render(TaskProgress, { task: colors[1] }), /Cores e posições salvas.*Pronto/);
   assert.match(render(AgentSummary, { tasks: [] }), /Em espera.*Nenhuma tarefa pendente/);
 });
+
+test("retomada do AdsPower mantém a órbita ligada entre as tentativas e termina se o prazo expira", () => {
+  const order = { ...clip, complete: [...clip.complete, "video"], automatic: true, executionRequested: true };
+  const active = { ...idle, ads: true };
+  for (const offset of [30_000, -5_000]) {
+    const retry = task("ads-retry", "ads", { ...order, retryAt: Date.now() + offset });
+    assert.deepEqual(agentPanels([retry], [], false).working, active);
+    assert.match(render(AgentSummary, { tasks: [retry] }), /Trabalhando.*8 de 10.*AdsPower/);
+    assert.deepEqual(agentPanels([retry], [], true).working, idle);
+  }
+  for (const retryAt of [Date.now() - 120_000, "inválido", null, Date.now() + 86400_000]) {
+    const stale = task("ads-stale", "ads", { ...order, retryAt });
+    assert.deepEqual(agentPanels([stale], [], false).working, idle);
+  }
+  const failure = task("ads-failed", "ads", { ...order, retryAt: Date.now() + 30_000, executionError: true });
+  assert.deepEqual(agentPanels([failure], [], false).working, idle);
+});
