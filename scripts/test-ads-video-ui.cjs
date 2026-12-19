@@ -80,3 +80,7 @@ test("antes da primeira geração oferece o custo e o campo de link sem pressupo
   assert.match(card, /Link do vídeo no YouTube/);
   assert.doesNotMatch(card, /Publique o vídeo|tentar novamente/i);
 });
+
+test("o cartão informa a orientação vertical antes de solicitar uma geração", () => {
+  assert.match(render({}), /9:16/);
+});

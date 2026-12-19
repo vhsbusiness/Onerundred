@@ -202,6 +202,16 @@ function inlineVideo(result: Fields) {
   return bytes;
 }
 
+// O Easefy pode fornecer o roteiro para uma peça horizontal. Ajuste apenas as
+// instruções de enquadramento antes do envio, sem editar a página ou o original.
+function verticalPrompt(prompt: string) {
+  return prompt.trim()
+    .replace(/\b(?:16\s*:\s*9|9\s*:\s*16)(?:\s+(?:landscape|horizontal|widescreen))?\b/gi, "9:16")
+    .replace(/\b(?:landscape|horizontal|widescreen)(?=\s+(?:format|orientation|video|aspect ratio|frame)\b)/gi, "vertical")
+    .replace(/\b(?:1920\s*[x×]\s*1080|1080\s*[x×]\s*1920|1280\s*[x×]\s*720)\b/gi, "720x1280")
+    .replace(/\b1080p\b/gi, "720p");
+}
+
 /** Custo autorizado ao iniciar a ordem automática ou no cartão manual. Não envia ao YouTube. */
 export async function generateVideo(prompt: string): Promise<{ bytes: Uint8Array; mimeType: string }> {
   if (typeof prompt !== "string" || !prompt.trim() || prompt.length > 8000 || prompt.includes("\0"))
@@ -220,12 +230,12 @@ export async function generateVideo(prompt: string): Promise<{ bytes: Uint8Array
         body: JSON.stringify({
           model,
           store: false,
-          input: [{ type: "text", text: prompt.trim().replaceAll("1920x1080", "1280x720") }],
+          input: [{ type: "text", text: verticalPrompt(prompt) }],
           response_format: [
             {
               type: "video",
               delivery: "inline",
-              aspect_ratio: prompt.includes("16:9 landscape") ? "16:9" : "9:16",
+              aspect_ratio: "9:16",
               resolution: "720p",
               duration: "10s",
             },

@@ -346,7 +346,7 @@ export function AdsModal({ initialId, campaigns = [], offline, onClose, onChange
                       o.page?.link +
                       " e média de R$ 30 por dia? Depois da ativação, o gasto de um dia pode chegar a R$ 60."
                     : payVideo
-                      ? "O Google Cloud vai gerar um vídeo de 10 s em 720p com o Omni 1.2 Flash por aproximadamente US$ 0,70, fora do saldo do Flow. O resultado será enviado como não listado ao canal " +
+                      ? "O Google Cloud vai gerar um vídeo vertical 9:16 de 10 s em 720p com o Omni 1.2 Flash por aproximadamente US$ 0,70, fora do saldo do Flow. O resultado será enviado como não listado ao canal " +
                         fields.channelId +
                         ". Pessoas com o link poderão assistir. Se o envio falhar, a geração ainda pode ser cobrada."
                       : upload

@@ -176,7 +176,7 @@ export function ProfileVideo({ view, cloudReady, onUpdated, onBusy }: Props) {
             (failure === "uncertain"
               ? "A tentativa anterior pode ter sido cobrada. Confira o consumo no Google Cloud antes de continuar.\n\n"
               : "") +
-            "O Google Cloud vai gerar 10 segundos em 720p por cerca de US$ 0,70, fora dos créditos do Flow. A geração pode ser cobrada mesmo se o download falhar.",
+            "O Google Cloud vai gerar um vídeo vertical 9:16 de 10 segundos em 720p por cerca de US$ 0,70, fora dos créditos do Flow. A geração pode ser cobrada mesmo se o download falhar.",
           confirmLabel: failure === "uncertain" ? "Conferi e autorizo nova geração" : "Autorizar e gerar",
           accent: true,
         });
@@ -259,7 +259,7 @@ export function ProfileVideo({ view, cloudReady, onUpdated, onBusy }: Props) {
               ? "Conecte o Google Cloud para gerar o vídeo. Se já publicou, cole o link abaixo."
               : !o.page?.prompt
                 ? "Falta o roteiro do Easefy para gerar o vídeo."
-                : "Google Cloud · 10 segundos em 720p · cerca de US$ 0,70 por geração."}
+                : "Google Cloud · 9:16 vertical · 10 segundos · 720 × 1280 · cerca de US$ 0,70 por geração."}
         </p>
       )}
       {retry && !ready && !o.videoId && !generating && view.status === "ads" && (

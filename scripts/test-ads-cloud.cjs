@@ -193,3 +193,21 @@ test("o erro distingue uma autenticação interrompida de uma geração com entr
   await assert.rejects(generateVideo("Teste"), { outcome: "uncertain" });
   assert.equal(calls.length, 5);
 });
+
+test("um roteiro horizontal do Easefy vira vídeo vertical de 10 s sem alterar o assunto", async () => {
+  for (const prompt of [
+    "Film a mountain landscape. 16:9 landscape, 1920x1080.",
+    "Film a mountain landscape. Landscape format (16 : 9), 1280 × 720.",
+    "Film a mountain landscape. 16:9 horizontal 1920 x 1080, 1080p.",
+  ]) {
+    results.push(oauth, completed(video));
+    await generateVideo(prompt);
+    const request = JSON.parse(calls.at(-1).body);
+    assert.deepEqual(request.response_format, [{ type:"video", delivery:"inline", aspect_ratio:"9:16", resolution:"720p", duration:"10s" }]);
+    const text = request.input[0].text;
+    assert.match(text, /mountain landscape/);
+    assert.match(text, /9:16/);
+    assert.match(text, /720x1280/);
+    assert.doesNotMatch(text, /16\s*:\s*9|1920|1080|landscape format|horizontal/i);
+  }
+});
