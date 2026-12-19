@@ -38,7 +38,7 @@ async function checkProfile(profileNo: string, expected: string) {
     response = await fetch("http://127.0.0.1:3218/open", {
       ...localOptions,
       body: JSON.stringify({ profileNo }),
-      signal: AbortSignal.timeout(65_000),
+      signal: AbortSignal.timeout(120_000),
     });
   } catch {
     throw new Error(
@@ -77,7 +77,7 @@ async function dispatch(binding: Run, version: string, commercial: boolean): Pro
     const local = await fetch("http://127.0.0.1:3218/execute", {
       ...localOptions,
       body: JSON.stringify(request),
-      signal: AbortSignal.timeout(420_000),
+      signal: AbortSignal.timeout(18 * 60_000),
     });
     const data = await local.json();
     if (local.ok && data.opened === true && data.submitted === true &&
@@ -85,7 +85,7 @@ async function dispatch(binding: Run, version: string, commercial: boolean): Pro
     if (!local.ok && ["busy", "unavailable", "identity", "editor", "authorization", "invalid"].includes(data.code))
       code = data.code;
   } catch {
-    // Só o servidor pode afirmar que o script ainda não recebeu autorização para executar.
+    // Só o servidor pode afirmar que a execução ainda não começou.
   }
   return http.post<Recovery>(ADS_ENDPOINT, { action: "connectorFailed", ...request, code })
     .catch(() => ({ pending: true }));
@@ -158,14 +158,14 @@ export function ProfileAction({ view, step }: { view: AdsView; step: ProfileStep
       <h3>AdsPower · Perfil {profileNo}</h3>
       {step === "goals" && (
         <p>
-          O agente configura as conversões de compra e visualização e cria a campanha pausada.{" "}
+          O agente usa os botões do Google Ads para conferir o site {o.page?.link}. Compra é primária e PageView é secundária. Só a PageView é enviada ao Easefy.{" "}
           {o.autoActivate && <>Após instalar o PageView, ele ativa a campanha com média de R$ {dailyBudget}/dia. </>}
           As metas padrão da conta podem mudar.
         </p>
       )}
       {step === "campaign" && (
         <p>
-          O agente cria a campanha de vídeo pausada para {o.country}, com foco em conversões em {o.page?.link}.
+          O agente cria a campanha de vídeo para {o.country}, com foco em conversões em {o.page?.link}.
           Após a ativação, a média será de R$ {dailyBudget} por dia.
         </p>
       )}
@@ -188,12 +188,12 @@ export function ProfileAction({ view, step }: { view: AdsView; step: ProfileStep
           {checking ? "Conferindo a conta no AdsPower…" : result.retrying && status === "ads"
             ? "Aguardando o AdsPower no Mac. O agente tentará novamente sozinho." : submitted
             ? "Aguardando confirmação do Google Ads…"
-            : "Executando no AdsPower. Se o Google pedir autorização, confirme no perfil. Você pode fechar este cartão."}
+            : "Executando pelos botões do Google Ads no AdsPower. Você pode fechar este cartão."}
         </p>
       ) : (
         <button type="button" disabled={!enabled} className="btn gap-2" onClick={() => void prepare()}>
           {checking ? "Conferir no AdsPower" : step === "activate" ? "Retomar ativação"
-            : result.error || o.executionError ? "Tentar novamente" : "Criar campanha pausada"}
+            : result.error || o.executionError ? "Tentar novamente" : o.autoActivate ? "Retomar no Google Ads" : "Criar campanha pausada"}
           {checking && <ArrowUpRight size={15} />}
         </button>
       )}

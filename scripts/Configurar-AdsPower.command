@@ -9,16 +9,18 @@ support="$HOME/Library/Application Support/Onerundred"
 agents="$HOME/Library/LaunchAgents"
 plist="$agents/$label.plist"
 script="$support/adspower-local.cjs"
-editor="$support/adspower-editor.cjs"
-sourceEditor="${0:A:h}/adspower-editor.cjs"
-sourceFile="${0:A:h}/adspower-local.cjs"
+base="${0:A:h}"
+connectorModules=(adspower-buttons.cjs adspower-goals.cjs adspower-campaign.cjs adspower-flow.cjs adspower-local.cjs)
+legacy="$support/adspower-editor.cjs"
+targets=("$plist" "$legacy")
+for mod in "${connectorModules[@]}"; do targets+=("$support/$mod"); done
 node="$HOME/.nvm/versions/node/v24.22.0/bin/node"
 
 fail() { print -u2 -- "$1"; exit 1; }
 [[ $UID != 0 && "$HOME" == /Users/* ]] || fail "Execute na sua sessão normal do Mac."
 if [[ $# == 0 ]]; then
   print "Digite instalar para aceitar o perfil informado em cada pedido de app.onerundred.com e iniciar com o Mac."
-  print "O conector poderá executar novos scripts das ordens na conta conferida. A autorização do Google é feita por você."
+  print "O conector usará os botões da conta conferida do Google Ads para configurar metas e campanhas conforme cada ordem."
   print "Digite remover para desativar o conector automático ou pressione Enter para sair."
   read -r action
   [[ -n "$action" ]] || exit 0
@@ -28,7 +30,7 @@ fi
 for dir in "$agents" "$support"; do
   [[ ! -L "$dir" && ( ! -e "$dir" || ( -d "$dir" && -O "$dir" ) ) ]] || fail "Confira o diretório do conector."
 done
-for file in "$plist" "$script" "$editor"; do
+for file in "${targets[@]}"; do
   [[ ! -L "$file" && ( ! -e "$file" || ( -f "$file" && -O "$file" ) ) ]] || fail "Confira os arquivos do conector."
 done
 if [[ -e "$plist" ]]; then
@@ -37,23 +39,21 @@ fi
 loaded() { launchctl print "$domain/$label" >/dev/null 2>&1; }
 if [[ "$1" == remover ]]; then
   if loaded; then launchctl bootout "$domain/$label"; fi
-  if [[ -f "$plist" ]]; then unlink "$plist"; fi
-  if [[ -f "$script" ]]; then unlink "$script"; fi
-  if [[ -f "$editor" ]]; then unlink "$editor"; fi
+  for file in "${targets[@]}"; do
+    if [[ -f "$file" ]]; then unlink "$file"; fi
+  done
   print "Conector automático removido. Seus perfis e ordens foram preservados."
   exit 0
 fi
 
 [[ -x "$node" ]] || fail "Instale o Node 24.22.0 pelo nvm."
-"$node" --check "$sourceFile"
-"$node" --check "$sourceEditor"
+for mod in "${connectorModules[@]}"; do "$node" --check "$base/$mod"; done
 if ! loaded && lsof -nP -iTCP:3218 -sTCP:LISTEN -t >/dev/null; then
   fail "Encerre o conector manual antes de instalar o automático."
 fi
 mkdir -p "$agents" "$support"
 work=$(mktemp -d "$support/instalacao.XXXXXXXX")
-install -m 600 "$sourceEditor" "$work/adspower-editor.cjs"
-install -m 600 "$sourceFile" "$work/adspower-local.cjs"
+for mod in "${connectorModules[@]}"; do install -m 600 "$base/$mod" "$work/$mod"; done
 "$node" -e '
   const [Label, script] = process.argv.slice(1);
   console.log(JSON.stringify({
@@ -63,8 +63,8 @@ install -m 600 "$sourceFile" "$work/adspower-local.cjs"
   }))' "$label" "$script" | plutil -convert xml1 -o "$work/$label.plist" -
 plutil -lint -s "$work/$label.plist"
 if loaded; then launchctl bootout "$domain/$label"; fi
-mv "$work/adspower-editor.cjs" "$editor"
-mv "$work/adspower-local.cjs" "$script"
+for mod in "${connectorModules[@]}"; do mv "$work/$mod" "$support/$mod"; done
+if [[ -f "$legacy" ]]; then unlink "$legacy"; fi
 mv "$work/$label.plist" "$plist"
 rmdir "$work"
 launchctl bootstrap "$domain" "$plist"

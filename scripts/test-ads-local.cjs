@@ -1,6 +1,7 @@
 // Só transporte simulado. Sem servidor, perfil, credenciais, navegador ou rede reais.
 /* eslint-disable @typescript-eslint/no-require-imports -- Teste CommonJS autônomo do Node 24. */
 const { test } = require("node:test");
+const { createHash } = require("node:crypto");
 const assert = require("node:assert/strict");
 const { Readable } = require("node:stream");
 const { runInNewContext } = require("node:vm");
@@ -46,6 +47,7 @@ function setup(args = allowed, opts = {}) {
         result = value?.result ? value : { result: { value } };
       }
       queueMicrotask(() => {
+        if (opts.closeAt === id) return this.onclose?.();
         this.onmessage?.({ data: JSON.stringify({ id: -1, result: {} }) });
         if (id >= 3) {
           this.onmessage?.({ data: JSON.stringify({ id, sessionId: "unrelated", result: { result: { value: "9999999999" } } }) });
@@ -55,7 +57,7 @@ function setup(args = allowed, opts = {}) {
       });
     }
   }
-  const connector = createConnector(args, { request, Socket, apiKey: opts.key, sleep: opts.sleep || (async () => {}) });
+  const connector = createConnector(args, { request, Socket, runButtons: opts.runButtons, apiKey: opts.key, sleep: opts.sleep || (async () => {}) });
   async function send(overrides = {}) {
     const headers = { origin: ORIGIN, host: HOST, "content-type": "application/json", "x-onerundred-local": "1", ...overrides.headers };
     const req = Readable.from((overrides.chunks ?? [overrides.body ?? '{"profileNo":"114"}']).map(x => Buffer.from(x)));
@@ -164,24 +166,10 @@ test("perfil ativo abre só uma aba oficial e vincula a leitura apenas a ela", a
   assert.equal(c.commands[2].method, "Runtime.evaluate");
 });
 
-test("/scripts abre exclusivamente a página oficial e não aceita URLs ou código", async () => {
+test("recusa a rota antiga inclusive no preflight, sem acessar um perfil", async () => {
   const c = setup();
-  for (const extra of [{ url: "https://example.org" }, { code: "1+1" }, { script: "1+1" }]) {
-    const res = await c.send({ url: "/scripts", body: JSON.stringify({ profileNo: "114", ...extra }) });
-    assert.equal(res.status, 400);
-  }
-  assert.equal((await c.send({ url: "/scripts?code=1" })).status, 404);
-  assert.equal((await c.send({ url: "/scripts", body: '{"profileNo":"115"}' })).status, 403);
-  assert.equal((await c.send({ url: "/scripts", method: "OPTIONS", headers: {
-    "access-control-request-method": "POST", "access-control-request-headers": "content-type, x-onerundred-local",
-  } })).status, 204);
-  assert.equal(c.calls.length, 0);
-  const res = await c.send({ url: "/scripts" });
-  assert.equal(res.status, 200);
-  assert.deepEqual(res.body, ok);
-  assert.equal(c.commands.length, 3);
-  assert.deepEqual(c.commands[0], { id: 1, method: "Target.createTarget", params: { url: "https://ads.google.com/aw/bulk/scripts/management" } });
-  assert.deepEqual(c.commands.map(cmd => cmd.method), ["Target.createTarget", "Target.attachToTarget", "Runtime.evaluate"]);
+  for (const method of ["OPTIONS", "POST"]) assert.equal((await c.send({url:"/scripts", method})).status,404);
+  assert.equal(c.calls.length,0);
 });
 
 test("perfil inativo é iniciado uma vez por número sem listar perfis nem alterar configurações", async () => {
@@ -285,10 +273,9 @@ test("conta nomeada lê só a opção selecionada do menu mesmo com carregamento
   assert.deepEqual(c.menu(), { visible: false, clicks: 2 });
 });
 
-test("Scripts usa o mesmo ID da conta atual e preserva um menu já aberto", async () => {
-  const c = namedProfile({ url: "https://ads.google.com/aw/bulk/scripts/management", label: "Customer list",
-    pageTitle: "Scripts - Google - Google Ads", initial: true });
-  assert.deepEqual((await c.send({url: "/scripts"})).body, ok);
+test("preserva um menu de conta já aberto na visão geral", async () => {
+  const c = namedProfile({ label: "Customer list", initial: true });
+  assert.deepEqual((await c.send()).body, ok);
   assert.deepEqual(c.menu(), { visible: true, clicks: 0 });
 });
 
@@ -318,7 +305,7 @@ test("um único conector usa apenas o perfil de cada pedido em produção, inclu
   const c = setup(orderMode, { responses: [
     { ...active, profile_no: 119 }, { status: "Inactive" }, { ...active, profile_no: "115" }, active,
   ] });
-  for (const [url, profileNo] of [["/open", "119"], ["/open", "115"], ["/scripts", "115"]]) {
+  for (const [url, profileNo] of [["/open", "119"], ["/open", "115"], ["/open", "115"]]) {
     const res = await c.send({ url, body: JSON.stringify({ profileNo }) });
     assert.equal(res.status, 200);
     assert.deepEqual(res.body, { ...ok, profileNo });
@@ -328,7 +315,7 @@ test("um único conector usa apenas o perfil de cada pedido em produção, inclu
   ]);
   assert.equal(JSON.parse(c.calls[2].body).profile_no, "115");
   assert.deepEqual(c.commands.filter(cmd => cmd.method === "Target.createTarget").map(cmd => cmd.params.url),
-    [ADS, ADS, "https://ads.google.com/aw/bulk/scripts/management"]);
+    [ADS, ADS, ADS]);
 });
 
 test("o modo por ordem não pode ser combinado com desenvolvimento ou lista de perfis", () => {
@@ -347,7 +334,7 @@ test("o modo por ordem restringe origem, número, destino e conta antes de abrir
   for (const profileNo of [115, null, ["115"], "115,119", "0", "00115", "115\n", "*", "115&profile_no=119", "1".repeat(17)]) {
     assert.equal((await c.send({ body: JSON.stringify({ profileNo }) })).status, 400);
   }
-  assert.equal((await c.send({ url: "/scripts", body: '{"profileNo":"115","url":"https://example.org"}' })).status, 400);
+  assert.equal((await c.send({ url: "/open", body: '{"profileNo":"115","url":"https://example.org"}' })).status, 400);
   assert.equal((await c.send({ url: "/profiles" })).status, 404);
   assert.equal(c.calls.length, 0);
   assert.equal((await c.send({ body: '{"profileNo":"115"}' })).status, 502);
@@ -359,16 +346,12 @@ const order = {
   ticket: Buffer.alloc(32, 3).toString("base64url"),
 };
 const execution = { url: "/execute", body: JSON.stringify(order) };
-const serverCode = '// Onerundred · Google Ads\nfunction main() { let safe = "*/"; }\n';
-const claimed = { profileNo: order.profileNo, customerId: order.customerId, cardId: order.cardId, script: serverCode };
-const management = "https://ads.google.com/aw/bulk/scripts/management";
-
 test("/execute · só aceita a identidade exata e o bilhete da ordem em produção", async () => {
   const c = setup();
   for (const change of [
     { profileNo: 114 }, { profileNo: "114,115" }, { customerId: "0123-456789" }, { customerId: 1234567890 },
     { cardId: "abc" }, { cardId: "ads-x?" }, { cardId: "ads-" + "x".repeat(121) },
-    { script: "evil()" }, { code: "evil()" }, { url: management }, { ticket: undefined },
+    { script: "evil()" }, { code: "evil()" }, { url: ADS }, { ticket: undefined },
     { ticket: "A".repeat(42) }, { ticket: "A".repeat(42) + "=" }, { ticket: "A".repeat(42) + "B" },
   ]) {
     assert.equal((await c.send({ url: "/execute", body: JSON.stringify({ ...order, ...change }) })).status, 400);
@@ -386,345 +369,345 @@ test("/execute · só aceita a identidade exata e o bilhete da ordem em produç�
   assert.equal(dev.calls.length,0);
 });
 
-test("/execute · conta errada ou ambígua não consome o bilhete nem acessa o editor", async () => {
-  for (const value of ["", "1234567890"]) {
-    const c = setup(allowed, { evaluate: () => value });
-    const res = await c.send(execution);
-    assert.equal(res.status,409);
-    assert.equal(c.calls.length,1);
-    assert.equal(c.commands[0].params.url,management);
-    assert.ok(c.sockets[0].closed);
-  }
-});
-
-test("/execute · confere a identidade do resgate, limita o código e não expõe dados no erro", async () => {
-  const refused = ["401","403","409"].map(status => new Response("private-error",{status:Number(status)}));
-  for (const response of [
-    ...refused, new Error("private-error"),
-    ...[{customerId: "9999999999"},{profileNo:"115"},{cardId:"ads-other"},{script:"evil()"},
-        {script:serverCode+"x".repeat(150001)}].map(bad=>Response.json({...claimed,...bad})),
-  ]) {
-    const c = setup(allowed,{responses:[active,response],key:"local-only"});
-    const res = await c.send(execution);
-    assert.ok(res.status>=400);
-    assert.equal(c.commands.length,3);
-    assert.equal(c.calls.length,2);
-    const request = c.calls[1];
-    assert.equal(request.url,ORIGIN+"/api/agentes/google-ads/execucao");
-    assert.equal(request.method,"POST");
-    assert.equal(request.credentials,"omit");
-    assert.equal(request.redirect,"error");
-    assert.equal(request.headers.Authorization,"Bearer "+order.ticket);
-    assert.deepEqual(JSON.parse(request.body),{action:"claim",...order});
-    assert.doesNotMatch(JSON.stringify(request),/local-only/);
-    assert.doesNotMatch(JSON.stringify(res.body),new RegExp(order.ticket+"|private-error|Onerundred · Google Ads|local-only"));
-  }
-});
-
-// Só a interface observável em uma página simulada, sem listas de perfis ou navegador reais.
-function scriptPage(options = {}) {
-  const location = new URL(management);
-  const events = [];
-  let stage = "initial", value = options.existing || "function main() {\n  \n}\n", auth = options.auth || 0;
-  const visible = { getClientRects: () => [{}], getAttribute: () => null };
-  function button(innerText, action) {
-    return { ...visible, innerText, click() { events.push(innerText); action?.(); } };
-  }
-  const editor = { ...visible, CodeMirror: {
-    getValue() { return value; },
-    setValue(text) {
-      events.push("set");
-      value = options.corrupt ? text + "edited" : text;
-      if (options.afterEdit) location.href = options.afterEdit;
-    },
-  } };
-  let waitEditor = options.waitEditor || 0, delayConfirm = options.delayConfirm || 0;
-  function openEditor() {
-    stage = "editor";
-    location.href = options.destination || "https://ads.google.com/aw/bulk/scripts/edit";
-  }
-  const newScript = button(options.toolbar ? "Criar um novo script" : "Novo script", openEditor);
-  const addMenu = { ...visible, contains: node => node === newScript };
-  const confirmButton = { ...visible, innerText: options.choice || "Executar", click() { events.push("Confirmar execução"); stage = "confirmed"; } };
-  let closing=options.closing || 0;
-  const dialog = {
-    ...visible,
-    getAttribute: key => key === "aria-label" ? options.dialog : null,
-    querySelectorAll: () => options.duplicateConfirm ? [confirmButton, { ...confirmButton }] : [confirmButton],
-  };
-  const popup=button("Novo script",()=>{stage="menu";});
-  popup.getAttribute=key=>key==="aria-haspopup"?"menu":null;
-  if(options.sameLabel) newScript.closest=s=>s.includes('[role="menu"]')?{}:null;
-  function controls() {
-    if(options.sameLabel && stage==="initial")return [popup];
-    if(options.sameLabel && stage==="menu")return [popup, newScript, button("Começar com um modelo")];
-    if (stage === "initial") {
-      const add = button(options.toolbar ? "+" : "Adicionar script", () => {
-        if (options.direct) openEditor();
-        else stage = "menu";
-      });
-      add.closest = selector => selector.includes('[role="toolbar"]') && !options.outside ? {} : null;
-      if (options.icon) {
-        add.innerText = "";
-        add.querySelector = selector => selector.includes(".material-icons") ? { textContent: "add" } : null;
-      }
-      if (options.addLabel) add.getAttribute = key => key === "aria-label" ? options.addLabel : null;
-      return options.duplicate ? [add, { ...add }] : [add];
-    }
-    if (stage === "menu") return [newScript];
-    const run = button("Executar",()=>{stage="submitted";});
-    if (options.authOnBlank && !events.includes("set")) return [button("Autorizar"),run];
-    if (auth>0) {
-      events.push("waiting");
-      auth--;
-      return [button("Autorizar agora"),run];
-    }
-    return options.ambiguous ? [run,button("Run")] : [run];
-  }
-  let menu = false;
-  const avatar = {
-    ...visible,
-    getAttribute: key => key === "aria-label" ? "Conta do Google" : null,
-    click() { if (stage === "menu" && options.dismissOnAvatar) stage = "initial"; menu = !menu; },
-  };
-  const customers = {
-    ...visible,
-    getAttribute: key => key === "aria-label" ? "Lista de clientes" : null,
-    querySelectorAll() { return [{ ...visible, innerText: "Google\n012-345-6789" }]; },
-  };
-  const document = {
-    get title() {
-      if (options.switchOnConfirm && stage === "submitted") return "Script - 111-222-3333 - Google Ads";
-      if (options.named) return "Scripts - Cliente - Google Ads";
-      if ((options.changeAccount && stage === "editor") || (options.switchAfterEdit && events.includes("set"))) {
-        return "Script - 000-111-2222 - Google Ads";
-      }
-      return title;
-    },
-    querySelectorAll(selector) {
-      if(options.authOnBlank && selector.startsWith('input[aria-label]') && stage==="editor")
-        return [{...visible, value:options.scriptName||"Script sem nome",getAttribute: k=>k==="aria-label"?"Nome do script:":null}];
-      if (options.named && selector.includes('[role="listbox"]')) return menu ? [customers] : [];
-      if (options.named && selector.includes('[aria-haspopup]')) return [avatar];
-      if (selector.includes('[role="dialog"]')) {
-        if (menu && options.accountDialog) return [customers];
-        if (options.realDialog || closing-- > 0) return [{...visible,innerText:"Aviso de conta"}];
-        if (options.shells) return [{...visible,innerText:"",getBoundingClientRect:()=>({width:0,height:0})},
-           {...visible,innerText:"",querySelector:()=>null}];
-        if (stage === "menu" && options.menuDialog) return [addMenu];
-        if (stage === "submitted" && options.dialog && delayConfirm-- <= 0) return [dialog];
-        return [];
-      }
-      if (selector.includes(".CodeMirror")) {
-        if (stage === "editor" && waitEditor-- > 0) return [];
-        return ["editor", "submitted"].includes(stage) ? [editor] : [];
-      }
-      if (selector.includes('[role="button"]') || selector.includes('[role="menuitem"]')) return controls();
-      return [];
-    },
-  };
-  const context = { location, document, URLSearchParams };
-  let step;
-  const c = setup(orderMode,{
-    sleep: options.sleep, responses:[active,Response.json(claimed)],evaluate: (source, id, command) => {
-      if (command.method==="Runtime.callFunctionOn") {
-        assert.equal(command.params.objectId,"attached-editor");
-        const input=command.params.arguments?.[0]?.value;
-        const send = runInNewContext("(" + command.params.functionDeclaration + ")", context, { timeout: 1000 });
-        const value = send.call(step, input);
-        if (options.lostConfirmation && stage === "confirmed") throw Error("private-error");
-        if (options.uncertain && stage==="submitted") throw Error("private-error");
-        return {result:{value}};
-      }
-      const value=runInNewContext(source,context,{timeout:1000});
-      if (typeof value==="function") { step=value;return {result:{objectId:"attached-editor",type:"function"}}; }
-      return {result:{value}};
+const runToken = Buffer.alloc(32, 7).toString("base64url");
+const start = {
+  orderId: order.cardId, customerId: order.customerId, profileNo: order.profileNo, runToken,
+  stage: "both", plan: { url: "https://store.example.test/store", customerId: order.customerId },
+};
+const endpoint = ORIGIN + "/api/agentes/google-ads/execucao";
+const responseOk = () => Response.json({ok:true});
+const current = ADS + "?ocid=12345";
+function mockButtons(flow, opts = {}) {
+  const location = new URL(opts.url || current);
+  const document = opts.document || { title, querySelectorAll: () => [] };
+  const context = { document, location, URLSearchParams, URL, ...opts.globals };
+  const evaluations = [];
+  const c = setup(orderMode, {
+    key: "api-local-only", sleep: opts.sleep, runButtons: (...args) => flow(...args, context),
+    responses: [active, opts.start || Response.json(start), ...(opts.replies || [responseOk()])],
+    evaluate(expression) {
+      evaluations.push(expression);
+      if (opts.lag?.()) return null;
+      return runInNewContext(expression, context, { timeout: 1000 });
     },
   });
-  return { ...c, events, value:()=>value, menuOpen:()=>menu };
+  return { ...c, evaluations };
 }
 
-test("/execute · ignora recipientes vazios e aguarda a saída do seletor sem aceitar diálogo real",async()=>{
-  for(const realDialog of [true,false]){
-    const c=scriptPage({named:true,accountDialog:true,sameLabel:true,realDialog,closing:3,shells:true,authOnBlank:true});
-    const res=await c.send(execution);
-    assert.equal(res.status,realDialog?502:200);
-    if(realDialog) assert.deepEqual(c.events,[]);
-    else assert.deepEqual(c.events,["Novo script","Novo script","set","Executar"]);
+test("/execute · a aba nova valida conta e ocid e só aceita ações ligadas à ordem", async () => {
+  const c = mockButtons(async (ui, received, post) => {
+    assert.deepEqual(received,start);
+    assert.equal(await ui.check(), true);
+    const value = "texto '); throw Error(); //";
+    assert.equal(await ui.eval(v => v, value), value);
+    assert.equal(await ui.wait(() => { document.polls = (document.polls || 0) + 1; return document.polls === 3; }), true);
+    assert.equal((await post("buttonsProgress",{step:"GOALS"})).ok,true);
+    assert.equal((await post("buttonsGoals",{purchase:"123"})).ok,true);
+    await post("finish",{campaignId:"456"});
+  }, { replies:[responseOk(),responseOk(),responseOk()] });
+  assert.deepEqual((await c.send(execution)).body, {...ok,submitted:true});
+  assert.equal(c.commands[0].params.url, ADS);
+  assert.deepEqual(c.commands[1].params, {targetId:"created-tab",flatten:true});
+  assert.ok(c.commands.slice(2).every(cmd=>cmd.sessionId==="new-session"));
+  assert.ok(c.sockets[0].closed);
+  assert.deepEqual(c.calls.slice(1).map(r=>JSON.parse(r.body).action), ["buttonsStart","buttonsProgress","buttonsGoals","finish"]);
+  for (const [index, req] of c.calls.slice(1).entries()) {
+    const body = JSON.parse(req.body);
+    assert.equal(req.url,endpoint);
+    assert.equal(req.method,"POST");
+    assert.equal(req.redirect,"error");
+    assert.equal(req.credentials,"omit");
+    assert.equal(req.headers.Authorization, "Bearer " + (index ? runToken : order.ticket));
+    assert.equal(body.profileNo,order.profileNo);
+    assert.equal(body.cardId,order.cardId);
+    assert.equal(body.customerId,order.customerId);
+    if (index) {
+      assert.equal(body.runToken,runToken);
+      assert.equal(body.ticket,undefined);
+    } else assert.deepEqual(body,{action:"buttonsStart",...order});
+    assert.doesNotMatch(JSON.stringify(req),/api-local-only/);
+  }
+  for (const secret of [order.ticket, runToken, "api-local-only"]) assert.ok(!JSON.stringify(c.commands).includes(secret));
+});
+
+test("/execute · bloqueia cliente divergente, ocid inválido ou outra página antes de reservar", async () => {
+  for (const opts of [
+    { url: ADS }, { url: ADS+"?ocid=a" }, { url: current+"&ocid=12345" }, { url:"https://accounts.google.com/" },
+    { url:"https://ads.google.com.other.test/aw/overview?ocid=12345" }, { url:"https://ads.google.com/aw/signup?ocid=12345" },
+    { document: { title:"Visão geral - 987-654-3210 - Google Ads", querySelectorAll:()=>[] } },
+  ]) {
+    const c = mockButtons(()=>assert.fail(), opts);
+    assert.equal((await c.send(execution)).body.code,"identity");
+    assert.equal(c.calls.length,1);
   }
 });
 
-test("/execute · prepara Script sem nome antes de solicitar autorização, sem clicar em Autorizar",async()=>{
-  for(const scriptName of ["Script sem nome","Minha conta"]){
-    const c=scriptPage({authOnBlank:true,scriptName,auth:5,named:true,toolbar:true,direct:true});
-    const r=await c.send(execution);
-    assert.ok(!c.events.includes("Autorizar"));
-    if (scriptName==="Minha conta") {
-      assert.equal(r.body.code,"editor");
-      assert.deepEqual(c.events,["+"]);
+test("/execute · valida a identidade e a resposta do servidor, sem divulgar dados nem repetir o início", async () => {
+  for (const response of [
+    new Error("sensitive"), new Response("sensitive",{status:403}), new Response("{}", {status:200}),
+    ...[{orderId:"ads-xyz"},{profileNo:"115"},{customerId:"1123456789"},{stage:"other"},{runToken:order.ticket},
+      {runToken:"bad"},{plan:null},{plan:[]},{plan:{customerId:"other"}}].map(change=>Response.json({...start,...change})),
+  ]) {
+    const c = mockButtons(()=>assert.fail(),{start:response});
+    const res=await c.send(execution);
+    assert.ok(res.status>=400);
+    assert.equal(c.calls.length,2);
+    assert.ok(!JSON.stringify(res.body).includes(runToken));
+    assert.doesNotMatch(JSON.stringify(res.body),/sensitive|api-local-only/);
+  }
+});
+
+test("/execute · troca de conta, domínio ou ocid bloqueia a interação na própria aba", async () => {
+  for (const change of [
+    context=>{context.location.href=ADS+"?ocid=515";},
+    context=>{context.location.href="https://ads.google.com/address?ocid=12345";},
+    context=>{context.location.href="https://accounts.google.com/aw/overview?ocid=12345";},
+    context=>{context.document.title="Google - 222-333-4444 - Google Ads";},
+  ]) {
+    const document = {title, querySelectorAll:()=>[]};
+    const c=mockButtons(async (ui,_start,_post,context)=>{
+      change(context);
+      await ui.eval(()=>{document.mutated=true;});
+    },{document});
+    assert.deepEqual((await c.send(execution)).body,{...ok,submitted:true});
+    assert.equal(document.mutated,undefined);
+    const failure=JSON.parse(c.calls[2].body);
+    assert.equal(failure.action,"failed");
+    assert.equal(failure.failureCode,"ACCOUNT");
+  }
+});
+
+test("/execute · confere de novo o cliente nomeado sem trocar de conta", async () => {
+  let open=false, wrong=false;
+  const avatar={getClientRects:()=>[{}],getAttribute:()=> "Conta do Google",click(){open=!open;}};
+  const list={getClientRects:()=>[{}],getAttribute:()=>"Lista de clientes",querySelectorAll:()=>[
+    {getClientRects:()=>[{}],innerText:wrong?"Outra 111-222-3333":"Atual 012-345-6789"},
+  ]};
+  const document={title:"Visão geral - Empresa - Google Ads",querySelectorAll(selector){
+    if(selector.includes('[role="listbox"]')) return open?[list]:[];
+    return selector.includes('[aria-haspopup]')?[avatar]:[];
+  }};
+  const c=mockButtons(async ui=>{
+    await ui.check();
+    wrong=true;
+    await ui.check();
+  },{document});
+  assert.deepEqual((await c.send(execution)).body,{...ok,submitted:true});
+  assert.equal(JSON.parse(c.calls[2].body).failureCode,"ACCOUNT");
+  assert.equal(open,false);
+});
+
+test("/execute · ao falhar, registra código fixo uma vez e nunca repete a operação incerta", async () => {
+  for (const code of ["PURCHASE","PAGEVIEW","PAGEVIEW_TAG","LOGO","ACTIVATE","bad-sensitive"]) {
+    let calls=0;
+    const c=mockButtons(async()=>{
+      calls++;
+      throw Object.assign(new Error("sensitive"), {code});
+    });
+    const res=await c.send(execution);
+    assert.deepEqual(res.body,{...ok,submitted:true});
+    assert.equal(calls,1);
+    assert.equal(c.calls.length,3);
+    assert.doesNotMatch(c.calls[2].body,/sensitive/);
+    assert.equal(JSON.parse(c.calls[2].body).failureCode,code==="bad-sensitive"?"CAMPAIGN":code);
+  }
+  for(const [action,data] of [["external",{}],["finish",{action:"external"}],["finish",{cardId:"ads-other"}],["finish",{runToken:"other"}]]) {
+    const c=mockButtons(async(_ui,_start,post)=>post(action,data));
+    await c.send(execution);
+    assert.equal(JSON.parse(c.calls[2].body).action,"failed");
+  }
+  const c=mockButtons(async(_ui,_start,post)=>post("finish",{}),{replies:[new Error("sensitive"),new Error("sensitive")]});
+  assert.equal((await c.send(execution)).body.code,"uncertain");
+  assert.deepEqual(c.calls.slice(1).map(r=>JSON.parse(r.body).action),["buttonsStart","finish","failed"]);
+});
+
+test("/execute · upload restrito ao PNG da ordem e ao input de arquivo da página", async () => {
+  class HTMLInputElement {}
+  class DataTransfer {
+    files=[];
+    items={add:file=>this.files.push(file)};
+  }
+  const png="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRycAAAAASUVORK5CYII=";
+  const name="onerundred-"+createHash("sha256").update(Buffer.from(png,"base64")).digest("hex").slice(0,16)+".png";
+  const events=[];
+  const document={ title, querySelectorAll:()=>[] };
+  const input=Object.assign(new HTMLInputElement(),{
+    type:"file",isConnected:true,ownerDocument:document,getClientRects:()=>[{}],accept:"image/png",
+    dispatchEvent(ev){events.push(ev.type);},
+  });
+  const c=mockButtons(async(ui,_start,post)=>{
+    assert.equal(await ui.uploadPng(()=>document.input,png),name);
+    await post("finish",{});
+  },{ document, globals:{HTMLInputElement,DataTransfer,File,Event,atob},
+    start:Response.json({...start,plan:{...start.plan,logo:png}}) });
+  document.input=input;
+  assert.deepEqual((await c.send(execution)).body,{...ok,submitted:true});
+  assert.deepEqual(events,["input","change"]);
+  assert.equal(input.files[0].name,name);
+  assert.equal(JSON.parse(c.calls[2].body).action,"finish");
+  for(const invalid of ["other",png]) {
+    input.type="text";
+    const blocked=mockButtons(ui=>ui.uploadPng(()=>document.input,invalid),{
+      document,globals:{HTMLInputElement,DataTransfer,File,Event,atob},
+      start:Response.json({...start,plan:{...start.plan,logo:png}}),
+    });
+    await blocked.send(execution);
+    assert.equal(JSON.parse(blocked.calls[2].body).failureCode,"LOGO");
+  }
+});
+
+test("/execute · só aceita rotação para a campanha confirmada e usa o novo token na mesma guia", async () => {
+  const next = Buffer.alloc(32, 8).toString("base64url");
+  const activation = { runToken:next, orderId:start.orderId, customerId:start.customerId, campaignId:"678" };
+  for (const change of [{}, {runToken}, {runToken:order.ticket}, {campaignId:"123"}, {orderId:"ads-other"}, {customerId:"2223334444"}]) {
+    const response = Response.json({ok:true, activation:{...activation,...change}});
+    const c = mockButtons(async (ui,_start,post) => {
+      const response = await post("finish",{campaignId:"678",status:"PAUSED"});
+      assert.equal(response.activation.runToken, next);
+      await ui.check();
+      await post("finish",{campaignId:"678",status:"ENABLED"});
+    }, { replies:[response,responseOk()] });
+    assert.deepEqual((await c.send(execution)).body, {...ok,submitted:true});
+    const last = c.calls.at(-1), body = JSON.parse(last.body);
+    if (Object.keys(change).length) {
+      assert.equal(body.action,"failed");
+      assert.equal(body.runToken,runToken);
     } else {
-      assert.equal(r.status,200);
-      assert.equal(c.events[1],"set");
-      assert.equal(c.events.at(-1),"Executar");
-      assert.ok(c.events.includes("waiting"));
+      assert.equal(body.action,"finish");
+      assert.equal(last.headers.Authorization,"Bearer "+next);
+      assert.equal(body.runToken,next);
+      assert.equal(body.status,"ENABLED");
+    }
+    assert.equal(c.sockets.length,1);
+    assert.ok(!JSON.stringify(c.commands).includes(next));
+  }
+});
+
+test("/execute · não permite mandar os bilhetes ao navegador e limita espera sem repetir escrita", async () => {
+  const document = { title, querySelectorAll:()=>[] };
+  const c=mockButtons(async ui => {
+    await ui.wait(() => { document.polls = (document.polls || 0) + 1; return false; });
+  }, { document });
+  await c.send(execution);
+  assert.equal(JSON.parse(c.calls[2].body).action,"failed");
+  assert.ok(document.polls <= 100 && document.polls >= 2);
+  const d=mockButtons(async ui=>ui.eval(value=>value,runToken));
+  await d.send(execution);
+  assert.equal(JSON.parse(d.calls[2].body).action,"failed");
+  assert.ok(!JSON.stringify(d.commands).includes(runToken));
+});
+
+test("/execute · upload oculto exige rótulo visível ou diálogo de logo, sem substituir arquivo prévio", async () => {
+  class HTMLInputElement {}
+  class DataTransfer {
+    files=[];
+    items={add:file=>this.files.push(file)};
+  }
+  const png="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRycAAAAASUVORK5CYII=";
+  for (const [name, accept, existing, ok] of [
+    ["Logotipo da empresa", "", false, true], ["Logotipo", "image/png", false, true],
+    ["", "image/png", false, false], ["Outro", "image/png", false, false],
+    ["Logotipo", "image/png", true, false],
+  ]) {
+    const document={title,querySelectorAll:()=>[]};
+    const dialog={innerText:name,getClientRects:()=>[{}],closest:()=>null};
+    document.input=Object.assign(new HTMLInputElement(),{
+      type:"file",isConnected:true,ownerDocument:document,getClientRects:()=>[],accept,
+      closest:()=>name ? dialog : null, files:existing ? [{}] : [], dispatchEvent(){},
+    });
+    const c=mockButtons(async(ui,_start,post)=>{
+      await ui.uploadPng(()=>document.input,png);
+      await post("finish",{});
+    }, {document,globals:{HTMLInputElement,DataTransfer,File,Event,atob},
+      start:Response.json({...start,plan:{...start.plan,logo:png}})});
+    await c.send(execution);
+    assert.equal(JSON.parse(c.calls[2].body).action,ok?"finish":"failed");
+  }
+});
+
+test("/execute · visão geral lenta ainda exige cliente e ocid corretos depois de 15 s", async () => {
+  for (const delay of [38, 80]) {
+    let checks=0, elapsed=0;
+    const c=mockButtons(async (_ui, _start, post) => post("finish", {campaignId:"123"}), {
+      sleep:async ms=>{elapsed+=ms;}, lag:()=>++checks <= delay,
+    });
+    const res=await c.send(execution);
+    assert.equal(c.commands.filter(cmd=>cmd.method==="Target.createTarget").length,1);
+    assert.ok(elapsed > 15_000 && elapsed <= 30_000);
+    if (delay === 38) {
+      assert.equal(res.body.submitted,true);
+      assert.equal(JSON.parse(c.calls[1].body).action,"buttonsStart");
+    } else {
+      assert.equal(res.body.code,"identity");
+      assert.equal(c.calls.length,1);
     }
   }
+  const slow = mockButtons(()=>assert.fail(),{
+    lag:(()=>{let i=0;return ()=>++i<=40;})(),
+    document:{ title:"Visão geral - 987-654-3210 - Google Ads", querySelectorAll:()=>[] },
+  });
+  assert.equal((await slow.send(execution)).body.code,"identity");
+  assert.equal(slow.calls.length,1);
 });
 
-test("/execute · reconhece o pop-up Novo script e a opção homônima sem repetir o primeiro clique",async()=>{
-  const c=scriptPage({named:true,sameLabel:true,dismissOnAvatar:true,accountDialog:true,
-    destination:"https://ads.google.com/aw/bulk/scripts/new?ocid=1"});
-  const response=await c.send(execution);
-  assert.equal(response.status,200);
-  assert.deepEqual(c.events,["Novo script","Novo script","set","Executar"]);
-});
-
-test("/execute · em uma conta com nome mantém aberto o menu de criação até escolher Novo script",async()=>{
-  const c=scriptPage({named:true,toolbar:true,dismissOnAvatar:true,accountDialog:true,menuDialog:true});
-  const response=await c.send(execution);
-  assert.equal(response.status,200);
-  assert.deepEqual(c.events,["+","Criar um novo script","set","Executar"]);
-});
-
-test("/execute · só a aba nova recebe o código oficial como texto, aguarda autorização humana e executa uma vez",async()=>{
-  const c=scriptPage({auth:3});
-  const res=await c.send(execution);
-  assert.deepEqual(res.body,{...ok,submitted:true});
-  assert.equal(c.value(),serverCode);
-  assert.deepEqual(c.events.filter(e=>e!=="waiting"),["Adicionar script","Novo script","set","Executar"]);
-  assert.ok(c.events.includes("waiting"));
-  assert.equal(c.calls.length,2);
-  assert.equal(c.sockets.length,1);
-  assert.equal(c.sockets[0].closed,true);
-  assert.equal(c.commands[0].params.url,management);
-  assert.ok(c.commands.slice(2).every(cmd=>cmd.sessionId==="new-session"));
-  assert.ok(c.commands.every(cmd=>!cmd.params.expression?.includes(serverCode)));
-  assert.doesNotMatch(JSON.stringify(c.commands),new RegExp(order.ticket));
-});
-
-test("/execute · recusa editor de outro script, troca de conta, login e falha de verificação",async()=>{
-  for (const options of [
-    {existing:"function main(){userOwned()}"}, {destination:"https://ads.google.com/aw/bulk/scripts/edit?scriptId=999"},
-    {destination:"https://accounts.google.com/"}, {destination:"https://ads.google.com.evil.test/aw/bulk/scripts/edit"},
-    {destination:"https://ads.google.com/aw/bulk/scripts/edit#scriptId=999"},
-    {afterEdit:"https://ads.google.com/aw/bulk/scripts/edit?scriptId=999"},
-    {changeAccount:true},{ambiguous:true},{corrupt:true},{auth:1000},{switchAfterEdit:true},
-  ]) {
-    const c=scriptPage(options);
+test("/execute · navegador desconectado antes da confirmação não atesta conta ou repete a abertura",async()=>{
+  for(const closeAt of [1,2,3]) {
+    const c=setup(allowed,{closeAt});
     const res=await c.send(execution);
-    assert.ok(res.status>=400,JSON.stringify(options));
-    assert.ok(!c.events.includes("Executar"));
-    assert.ok(!c.events.includes("Autorizar agora"));
-    if (options.changeAccount || options.existing || options.destination) assert.ok(!c.events.includes("set"));
+    assert.equal(res.body.code,"unavailable");
+    assert.equal(c.calls.length,1);
+    assert.equal(c.commands.length,closeAt);
   }
 });
 
-test("/execute · se a resposta do clique se perder, não tenta executar novamente",async()=>{
-  const c=scriptPage({uncertain:true});
-  const res=await c.send(execution);
-  assert.ok(res.status>=400);
-  assert.equal(c.events.filter(v=>v==="Executar").length,1);
-  assert.equal(c.calls.length,2);
-  assert.doesNotMatch(JSON.stringify(res.body),/private-error/);
-});
-
-test("/execute · conta com nome volta a ser conferida sem retransmitir o código", async () => {
-  const c = scriptPage({ named: true });
+test("/execute · progress comunica a etapa SITE e limita os códigos de falha", async () => {
+  const c = mockButtons(async ui => {
+    await ui.progress("SITE");
+    throw Object.assign(new Error("private-error"), { code: "SITE" });
+  }, { replies: [responseOk(), responseOk()] });
   assert.deepEqual((await c.send(execution)).body, { ...ok, submitted: true });
-  assert.equal(c.commands.filter(cmd => cmd.params.arguments?.[0]?.value === serverCode).length, 1);
-  assert.equal(c.events.filter(event => event === "Executar").length, 1);
+  const reports = c.calls.slice(2).map(r => JSON.parse(r.body));
+  assert.deepEqual(reports.map(r => [r.action, r.step || r.failureCode, r.runToken]), [
+    ["buttonsProgress", "SITE", runToken], ["failed", "SITE", runToken],
+  ]);
 });
 
-test("/execute · + da barra pode levar ao editor direto ou a um item de menu em português", async () => {
-  for (const direct of [true, false]) {
-    const c = scriptPage({
-      named: true, accountDialog: true, toolbar: true, direct, waitEditor: 2,
-      destination: "https://ads.google.com/aw/bulk/scripts/edit/new?ocid=123",
-    });
-    assert.deepEqual((await c.send(execution)).body, { ...ok, submitted: true });
-    assert.deepEqual(c.events, ["+", ...(direct ? [] : ["Criar um novo script"]), "set", "Executar"]);
-    assert.equal(c.menuOpen(), false);
-  }
-});
-
-test("/execute · ignora botão + sem contexto ou duplicado e editor salvo, sem usar outro script", async () => {
-  for (const options of [{ outside: true }, { duplicate: true }, { destination: "https://ads.google.com/aw/bulk/scripts/edit/123" }]) {
-    const c = scriptPage({ ...options, direct: true, toolbar: true });
-    assert.equal((await c.send(execution)).body.code, "editor");
-    assert.ok(!c.events.includes("set"));
-    if (!options.destination) assert.deepEqual(c.events, []);
-  }
-});
-
-test("/execute · não faz pausas longas entre controles prontos no editor", async () => {
-  const delays = [];
-  const c = scriptPage({dialog:"Executar script?",sleep: async ms=>{delays.push(ms);}});
-  assert.equal((await c.send(execution)).body.submitted, true);
-  assert.equal(c.events.filter(x=>x==="Confirmar execução").length,1);
-  assert.ok(delays.filter(ms=>ms===500).length < 2, JSON.stringify(delays));
-});
-
-test("/execute · a escolha entre visualização e execução só aceita o par exato no script vinculado", async () => {
-  const dialog = "Visualizar antes de executar?", choice = "Executar sem visualizar";
-  for (const options of [{ dialog, choice }, { dialog:"Preview before running?", choice:"Run without preview" }]) {
-    const c = scriptPage(options);
-    assert.deepEqual((await c.send(execution)).body, { ...ok, submitted: true });
-    assert.equal(c.events.filter(x => x === "Confirmar execução").length, 1);
-  }
-  for (const options of [
-    { dialog, choice:"Visualizar" }, {dialog:"Excluir script?", choice}, {dialog, choice, switchOnConfirm:true},
-    { dialog, choice, duplicateConfirm:true }, { dialog, choice:"Executar" },
-  ]) {
-    const c = scriptPage(options);
-    assert.equal((await c.send(execution)).body.code, "uncertain");
-    assert.ok(!c.events.includes("Confirmar execução"));
-  }
-});
-
-test("/execute · confirma apenas o diálogo específico após o próprio clique", async () => {
-  const c = scriptPage({ dialog: "Executar script?", delayConfirm: 1, auth: 4 });
-  assert.deepEqual((await c.send(execution)).body, { ...ok, submitted: true });
-  assert.deepEqual(c.events.filter(x => x !== "waiting"), ["Adicionar script", "Novo script", "set", "Executar", "Confirmar execução"]);
-  for (const options of [
-    { dialog: "Excluir script?" }, { dialog: "Executar script?", duplicateConfirm: true },
-    { dialog: "Executar script?", switchOnConfirm: true }, { dialog: "Executar script?", lostConfirmation: true },
-  ]) {
-    const fail = scriptPage(options);
-    assert.equal((await fail.send(execution)).body.code, "uncertain");
-    assert.equal(fail.events.filter(x => x === "Executar").length, 1);
-    assert.equal(fail.events.filter(x => x === "Confirmar execução").length, options.lostConfirmation ? 1 : 0);
-  }
-});
-
-test("/execute · códigos de falha fixos sem expor detalhes do perfil ou do código", async () => {
-  for (const [options, code] of [
-    [{auth: 1200}, "authorization"], [{uncertain:true}, "uncertain"], [{ambiguous:true}, "editor"],
-    [{changeAccount:true}, "identity"], [{corrupt:true}, "editor"], [{switchAfterEdit:true}, "identity"],
-  ]) {
-    const c = scriptPage(options);
+test("/execute · conta nomeada validada na visão geral preserva o diálogo e o assistente sem abrir o avatar", async () => {
+  for (const challenge of ["wizard", "modal", "outra conta", "outro título", "ocid", "origem", "sem validação"]) {
+    let open = false, avatarInWizard = 0, inWizard = false;
+    const visible = { getClientRects: () => [{}] };
+    const avatar = { ...visible, getAttribute: () => "Conta do Google", click() {
+      if (inWizard) avatarInWizard++;
+      open = !open;
+    } };
+    const clients = { ...visible, getAttribute: () => "Lista de clientes", querySelectorAll: () => [
+      { ...visible, innerText: inWizard && challenge === "outra conta" ? "Outra 111-222-3333" : "Atual 012-345-6789" },
+    ] };
+    const document = { title: "Visão geral - Empresa - Google Ads", querySelectorAll(selector) {
+      if (selector.includes('[role="listbox"]')) return open || (inWizard && challenge === "outra conta") ? [clients] : [];
+      if (selector.includes('[aria-haspopup]')) return challenge === "sem validação" ? [] : [avatar];
+      if (selector.includes('[role="dialog"]') && (inWizard || challenge === "sem validação") && challenge !== "wizard") return [visible];
+      return [];
+    } };
+    const c = mockButtons(async (ui, _start, post, context) => {
+      inWizard = true;
+      context.location.href = challenge === "modal" ? "https://ads.google.com/aw/campaigns?ocid=12345" :
+        "https://ads.google.com/aw/conversions/setup?ocid=12345";
+      if (challenge === "outro título") document.title = "111-222-3333 - Empresa - Google Ads";
+      if (challenge === "ocid") context.location.search = "?ocid=987";
+      if (challenge === "origem") context.location.href = "https://other.test/aw/conversions/setup?ocid=12345";
+      await ui.check();
+      await post("finish", {campaignId:"45"});
+    }, { document });
     const res = await c.send(execution);
-    assert.equal(res.body.code, code);
-    assert.doesNotMatch(JSON.stringify(res.body), /private-error|0123456789|Onerundred · Google Ads|Nome do script/);
-    assert.ok(!c.events.includes("Autorizar agora"));
-  }
-  const c = setup(allowed, {responses:[new Error("private-error")]});
-  assert.equal((await c.send({url:"/execute",body:"{}"})).body.code, "invalid");
-  assert.equal((await c.send(execution)).body.code, "unavailable");
-  const d = setup(allowed, {evaluate:()=>"9999999999"});
-  assert.equal((await d.send(execution)).body.code, "identity");
-  const active = scriptPage({ auth: 110 });
-  const [first, second] = await Promise.all([active.send(execution), active.send(execution)]);
-  assert.equal(first.body.submitted, true);
-  assert.equal(second.body.code, "busy");
-});
-
-test("/execute · reconhece ícone add na barra e variações do menu Novo script", async () => {
-  for (const options of [
-    { icon: true }, { menuDialog: true }, { addLabel: "Adicionar um novo script" },
-  ]) {
-    const c = scriptPage({ named: true, accountDialog: true, toolbar: true, ...options });
-    assert.deepEqual((await c.send(execution)).body, { ...ok, submitted: true });
-    assert.equal(c.events.filter(x => x === "Executar").length, 1);
-    assert.equal(c.menuOpen(), false);
+    if (challenge === "sem validação") {
+      assert.equal(res.body.code, "identity");
+      assert.equal(c.calls.length,1);
+    } else {
+      const report = JSON.parse(c.calls[2].body);
+      if (challenge === "modal" || challenge === "wizard") assert.equal(report.action, "finish");
+      else assert.equal(report.failureCode, "ACCOUNT");
+    }
+    assert.equal(avatarInWizard,0,challenge);
   }
 });

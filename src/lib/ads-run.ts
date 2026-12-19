@@ -6,14 +6,14 @@ import { assertDomain } from "./ads-domains";
 import { getAds } from "./ads-jobs";
 import { easePage, installPageView } from "./ads-page";
 import { recordStep, type Input } from "./ads-plan";
-import { automaticCampaignPlan, buildAutomaticAdsScript } from "./ads-script";
+import { automaticCampaignPlan } from "./ads-button-plan";
 import { adsSteps, dailyBudget, nextStep, type AdsOrder, type AdsStep } from "./ads-types";
 import { ApiError } from "./errors";
 import { prisma } from "./db";
 
-type Phase = "connector" | "editor" | "running";
+type Phase = "connector" | "checking" | "installing" | "running";
 type Stage = "both" | "campaign" | "activate";
-type Run = { stage: Stage; phase: Phase; key: string; connector?: string };
+type Run = { stage: Stage; phase: Phase; key: string; buttons?: boolean; installed?: boolean };
 type PrivateOrder = AdsOrder & { run?: Run; pageViewTag?: { conversionId: string; label: string } };
 const secret = () => randomBytes(32).toString("base64url");
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
@@ -37,7 +37,7 @@ function stageFor(o: AdsOrder): Stage {
       o.page.link !== "https://" + o.domain + "/store") throw invalid();
   const step = nextStep(o);
   if (step === "goals" && !o.campaign) return "both";
-  if (step === "campaign" && !o.campaign && o.complete.includes("billing")) return "campaign";
+  if (step === "campaign" && !o.campaign && (o.complete.includes("billing") || (o.activationFlow && o.pageViewInstalled))) return "campaign";
   if (step === "activate" && o.activationFlow && o.commercial && o.pageViewInstalled &&
       o.campaign?.status === "PAUSED" && o.complete.includes("campaign") && o.complete.includes("goals") &&
       (autoActivation(o) || (o.activationApproval?.campaignId === o.campaign.id &&
@@ -46,10 +46,10 @@ function stageFor(o: AdsOrder): Stage {
 }
 
 // A sessão do administrador cria uma única reserva vinculada à versão exibida.
-// O cliente recebe somente a primeira credencial. O código vai direto para o Mac.
+// O cliente recebe somente a primeira credencial. O plano só é enviado ao perfil conferido.
 export async function prepareRun(userId: string, input: Input) {
   if (typeof input.cardId !== "string") throw invalid();
-  const { order, status, version } = await getAds(userId, input.cardId);
+  const { order, status, version } = await getAds(userId, input.cardId, true);
   if (status !== "ads" || version !== input.version || order.id !== input.cardId ||
       input.customerId !== order.customerId || input.profileNo !== order.profileNo) throw invalid();
   const stage = stageFor(order);
@@ -76,7 +76,7 @@ export async function prepareRun(userId: string, input: Input) {
   return { ...binding(o), ticket };
 }
 
-async function findRun(input: Input, key: string, fromConnector = false) {
+async function findRun(input: Input, key: string) {
   if (typeof input.cardId !== "string" || !/^ads-[\w-]{1,120}$/.test(input.cardId)) throw denied();
   const job = await prisma.agentJob.findFirst({
     where: {
@@ -90,7 +90,7 @@ async function findRun(input: Input, key: string, fromConnector = false) {
   const order: PrivateOrder = JSON.parse(job.options);
   const run = order.run;
   if (!run || order.id !== input.cardId || order.profileNo !== input.profileNo ||
-      order.customerId !== input.customerId || (run.key !== key && !(fromConnector && run.connector === key)))
+      order.customerId !== input.customerId || run.key !== key)
     throw denied();
   const where = { ...task(userId, order.id), status: "adsBusy", updatedAt: job.updatedAt };
   return { order, run, where, userId };
@@ -115,15 +115,11 @@ async function stop(session: Session, message: string) {
 
 export async function connectorFailed(userId: string, input: Input) {
   if (typeof input.ticket !== "string" || !/^[\w-]{43}$/.test(input.ticket)) throw denied();
-  const current = await findRun(input, digest(input.ticket), true);
-  // Uma desconexão local nunca invalida um script que já iniciou no Google.
-  if (current.userId !== userId || current.run.phase === "running") throw denied();
+  const current = await findRun(input, digest(input.ticket));
+  // Uma desconexão local nunca invalida uma execução já iniciada.
+  if (current.userId !== userId || current.run.phase !== "connector") throw denied();
   const { order: o, run } = current;
   const code = input.code;
-  // A resposta HTTP pode se perder depois do clique. O ticket do editor precisa
-  // continuar válido até o callback de início. Nenhuma nova chamada nesta fase.
-  if (run.phase === "editor" && code !== "editor" && code !== "authorization" && code !== "identity")
-    return { pending: true };
   const transient = run.phase === "connector" && (code === "busy" || code === "unavailable" || code === "uncertain");
   const beforeClick = code === "editor";
   if (o.automatic && run.stage !== "activate" && !o.campaign &&
@@ -133,13 +129,13 @@ export async function connectorFailed(userId: string, input: Input) {
     o.retryAt = Date.now() + retryAfterMs;
     delete o.run;
     const version = await transition(current, beforeClick
-      ? "O editor não abriu. Tentando novamente no AdsPower…"
+      ? "A tela do Google Ads não abriu. Tentando novamente…"
       : "Aguardando o conector e o AdsPower no Mac. A retomada é automática.", "ads");
     return { version, retryAfterMs };
   }
   const message = code === "identity" ? "Confira a conta selecionada no perfil. A conta da ordem não foi confirmada."
-    : code === "authorization" ? "O Google Ads pediu autorização. Conceda o acesso no perfil da ordem."
-    : code === "editor" ? "O editor do Google Ads não ficou disponível. Confira o perfil e os avisos na aba de scripts."
+    : code === "authorization" ? "O Google Ads pediu uma verificação no perfil da ordem."
+    : code === "editor" ? "A tela do Google Ads não ficou disponível no perfil."
     : "Não foi possível validar o pedido no conector. Confira o perfil no AdsPower.";
   await stop(current, message);
   return { message };
@@ -151,20 +147,19 @@ async function start(session: Session) {
   await assertDomain(userId, o);
   const { page, logo } = await easePage(o, "get");
   if (!page.link || page.link !== o.page?.link) throw invalid();
-  const plan = automaticCampaignPlan(o, logo);
+  const plan = { ...automaticCampaignPlan(o, logo), autoActivate: autoActivation(o), dailyBudget };
   const runToken = secret();
-  o.run = { key: digest(runToken), phase: "running", stage: run.stage };
+  o.run = { key: digest(runToken), phase: "running", buttons: true, stage: run.stage };
   const activating = run.stage === "activate";
   if (activating && (!o.pageViewTag || (!autoActivation(o) && !o.activationApproval))) throw invalid();
   await transition(session, activating ? "Ativando a campanha autorizada no Google Ads." :
-    "Conferindo conversões e criando a campanha pausada no Google Ads.");
-  // Abrir ou reabrir o editor só reserva a ordem. O aviso de parada passa a
-  // valer quando o Google pede o plano e a execução é confirmada no servidor.
+    "Conferindo as conversões pelos botões do Google Ads.");
+  // A reserva local ainda não configura atividade. O plano validado inicia o trabalho.
   await noteAgentWork(userId);
   return {
     orderId: o.id, customerId: o.customerId, profileNo: o.profileNo, stage: run.stage, runToken,
     plan: activating ? {
-      ...plan, logo: undefined, campaignId: o.campaign!.id,
+      ...plan, campaignId: o.campaign!.id,
       pageViewConversionId: o.pageViewTag!.conversionId, pageViewLabel: o.pageViewTag!.label,
     } : plan,
   };
@@ -172,22 +167,22 @@ async function start(session: Session) {
 
 // Salva o ID da campanha antes da chamada ao Easefy. Uma nova tentativa de instalar
 // a tag não passa pelo conector e nunca cria outra campanha.
-async function applyTag(userId: string, o: PrivateOrder, updatedAt: Date, continueScript = false) {
+async function applyTag(userId: string, o: PrivateOrder, updatedAt: Date, continueRun = false) {
   const where = { ...task(userId, o.id), updatedAt, status: "adsBusy" };
   let message: string;
   let activation;
   try {
     await assertDomain(userId, o);
     if (!o.pageViewTag) throw invalid();
-    await installPageView(o, o.pageViewTag);
+    if (!o.pageViewInstalled) await installPageView(o, o.pageViewTag);
     o.pageViewInstalled = true;
     delete o.executionError;
     message = "Campanha pausada e PageView configurado no Easefy. Confira pagamento e tags antes de ativar.";
     if (autoActivation(o) && o.campaign && stageFor(o) === "activate") {
       message = "PageView instalado no Easefy. Ativando a campanha no Google Ads.";
-      if (continueScript) {
+      if (continueRun) {
         const runToken = secret();
-        o.run = { phase: "running", stage: "activate", key: digest(runToken) };
+        o.run = { phase: "running", buttons: true, stage: "activate", key: digest(runToken) };
         activation = {
           runToken, campaignId: o.campaign.id, customerId: o.customerId, orderId: o.id,
           dailyBudget, pageViewConversionId: o.pageViewTag.conversionId, pageViewLabel: o.pageViewTag.label,
@@ -227,13 +222,15 @@ async function finish(session: Session, input: Input) {
   const { userId, order: o, run, where } = session;
   const { purchase, pageView, campaignId, pageViewConversionId, pageViewLabel } = input;
   const activate = run.stage === "activate";
+  const direct = !activate && input.status === "ENABLED" && run.installed && autoActivation(o) && o.pageViewInstalled;
   if (stageFor(o) !== run.stage || !numeric(purchase) || !numeric(pageView) || purchase === pageView ||
-      !numeric(campaignId) || input.status !== (activate ? "ENABLED" : "PAUSED") ||
+      !numeric(campaignId) || input.status !== (activate || direct ? "ENABLED" : "PAUSED") ||
       (activate && o.campaign?.id !== campaignId) ||
       (run.stage !== "both" && (o.purchase !== purchase || o.pageView !== pageView))) throw invalid();
   if (!activate) {
     if (typeof pageViewConversionId !== "string" || !/^[1-9]\d{0,18}$/.test(pageViewConversionId) ||
         typeof pageViewLabel !== "string" || !/^[A-Za-z0-9_-]{1,60}$/.test(pageViewLabel)) throw invalid();
+    if (run.installed && (o.pageViewTag?.conversionId !== pageViewConversionId || o.pageViewTag.label !== pageViewLabel)) throw invalid();
     o.pageViewTag = { conversionId: pageViewConversionId, label: pageViewLabel };
   }
   delete o.run;
@@ -241,15 +238,16 @@ async function finish(session: Session, input: Input) {
   delete o.executionError;
   o.purchase = purchase;
   o.pageView = pageView;
-  o.campaign = { id: campaignId, status: activate ? "ENABLED" : "PAUSED", url: "https://ads.google.com/aw/campaigns?campaignId=" + campaignId };
+  o.campaign = { id: campaignId, status: activate || direct ? "ENABLED" : "PAUSED", url: "https://ads.google.com/aw/campaigns?campaignId=" + campaignId };
   const steps: AdsStep[] = activate ? ["activate"] : run.stage === "both" ? ["goals", "campaign"] : ["campaign"];
   // Conferências de cobrança anteriores à criação não autorizam ativação.
   if (run.stage === "campaign") {
     o.activationFlow = true;
     o.complete = o.complete.filter(step => step !== "billing");
   }
-  const done = activate;
-  const message = activate ? "Campanha ativada no Google Ads." : "Campanha criada em pausa. Configurando PageView no Easefy.";
+  if (direct) steps.push("activate");
+  const done = !!(activate || direct);
+  const message = done ? "Campanha ativada no Google Ads." : "Campanha criada em pausa. Configurando PageView no Easefy.";
   const updatedAt = later(where.updatedAt);
   await prisma.$transaction(async tx => {
     const saved = await tx.agentJob.updateMany({
@@ -269,27 +267,92 @@ async function finish(session: Session, input: Input) {
     }
   });
   if (!done) {
-    const activation = await applyTag(userId, o, updatedAt, run.stage === "both");
+    const activation = await applyTag(userId, o, updatedAt, run.stage === "both" || run.installed === true);
     if (activation) return { ok: true, activation };
   }
   return { ok: true };
 }
 
-// Três credenciais diferentes. Cada transição consome a anterior numa gravação condicional.
+const notices = {
+  ACCOUNT: "conta selecionada no AdsPower",
+  GOALS: "resumo de conversões",
+  SITE: "página publicada do Easefy no Google Ads",
+  PURCHASE: "compra primária no Google Ads",
+  PAGEVIEW: "PageView secundária no Google Ads",
+  PAGEVIEW_TAG: "ID e rótulo da PageView",
+  EASEFY: "instalação da PageView no Easefy",
+  CAMPAIGN: "campanha de vídeo no Google Ads",
+  COUNTRY: "segmentação por país",
+  BUDGET: "orçamento diário em reais",
+  VIDEO: "vídeo do YouTube",
+  LOGO: "logo da página",
+  COPY: "textos do anúncio",
+  REVIEW: "revisão dos dados da campanha",
+  PUBLISH: "publicação da campanha",
+  ACTIVATE: "ativação da campanha",
+} as const;
+function description(value: unknown) {
+  return typeof value === "string" && Object.hasOwn(notices, value)
+    ? notices[value as keyof typeof notices] : undefined;
+}
+function tagData(input: Input) {
+  const { purchase, pageView, pageViewConversionId: conversionId, pageViewLabel: label } = input;
+  if (!numeric(purchase) || !numeric(pageView) || purchase === pageView || !numeric(conversionId) ||
+      typeof label !== "string" || !/^[A-Za-z0-9_-]{1,60}$/.test(label)) throw invalid();
+  return { purchase, pageView, conversionId, label };
+}
+
+// O Google pode publicar uma campanha ativa no último botão. Antes de habilitar
+// esse caminho, confira as metas e grave apenas a tag da PageView no Easefy.
+async function saveGoals(session: Session, input: Input) {
+  const { order: o, run, userId, where } = session;
+  if (run.stage === "activate" || run.installed || stageFor(o) !== run.stage || o.campaign) throw invalid();
+  const { purchase, pageView, conversionId, label } = tagData(input);
+  if ((o.purchase && o.purchase !== purchase) || (o.pageView && o.pageView !== pageView) ||
+      (o.pageViewTag && (o.pageViewTag.label !== label || o.pageViewTag.conversionId !== conversionId))) throw invalid();
+  await assertDomain(userId, o);
+  run.phase = "installing";
+  where.updatedAt = new Date(await transition(session, "Instalando a PageView no Easefy."));
+  try {
+    await installPageView(o, { conversionId, label });
+  } catch {
+    await stop(session, "O Easefy não confirmou a PageView. A publicação da campanha não foi liberada.");
+    throw invalid();
+  }
+  o.purchase = purchase;
+  o.pageView = pageView;
+  o.pageViewTag = { conversionId, label };
+  o.pageViewInstalled = true;
+  o.activationFlow = true;
+  run.installed = true;
+  run.phase = "running";
+  run.stage = "campaign";
+  const first = !o.complete.includes("goals");
+  if (first) o.complete.push("goals");
+  await prisma.$transaction(async tx => {
+    const saved = await tx.agentJob.updateMany({ where, data: {
+      updatedAt: later(where.updatedAt), options: JSON.stringify(o),
+      message: "Compra primária e PageView secundária conferidas. PageView instalada no Easefy.",
+    }});
+    if (!saved.count) throw invalid();
+    if (first) {
+      await recordStep(tx, userId, o, "goals");
+      await tx.agentEvent.create({data:{jobId:o.id,message:"Conversões conferidas · PageView no Easefy"}});
+    }
+  });
+  return { ok: true, installed: true, autoActivate: autoActivation(o) };
+}
+
+// O conector recebe dados de formulário. As chaves são de uso único por etapa.
 export async function executeRun(input: Input, authorization: string | null) {
   const action = input.action;
-  const token = action === "claim" || action === "start" ? input.ticket : input.runToken;
+  const token = action === "buttonsStart" ? input.ticket : input.runToken;
   if (typeof token !== "string" || !/^[\w-]{43}$/.test(token) || authorization !== "Bearer " + token) throw denied();
   const session = await findRun(input, digest(token));
-  const { run, order: o } = session;
-  if (action === "claim" && run.phase === "connector") {
-    const ticket = secret();
-    const script = buildAutomaticAdsScript(o, ticket);
-    o.run = { phase: "editor", stage: run.stage, key: digest(ticket), connector: run.key };
-    await transition(session, "Preparando o script. Autorize no Google Ads se ele solicitar.");
-    return { ...binding(o), script };
-  }
-  if (action === "start" && run.phase === "editor") {
+  const { run } = session;
+  if (action === "buttonsStart" && run.phase === "connector") {
+    run.phase = "checking";
+    session.where.updatedAt = new Date(await transition(session, "Conferindo a página e os dados da campanha."));
     try {
       return await start(session);
     } catch (err) {
@@ -297,8 +360,19 @@ export async function executeRun(input: Input, authorization: string | null) {
       throw err;
     }
   }
-  if (action === "failed" && run.phase === "running")
-    return stop(session, "O Google Ads não confirmou a operação. Confira a conta e o resultado antes de tentar novamente.");
-  if (action === "finish" && run.phase === "running") return finish(session, input);
+  if (run.phase !== "running" || !run.buttons) throw denied();
+  if (action === "buttonsProgress") {
+    const step = description(input.step);
+    if (!step) throw invalid();
+    await transition(session, "Google Ads · Conferindo " + step + ".");
+    return { ok: true };
+  }
+  if (action === "buttonsGoals") return saveGoals(session, input);
+  if (action === "failed") {
+    const step = description(input.failureCode);
+    return stop(session, step ? "O Google Ads não confirmou esta etapa · " + step + ". Confira a tela do perfil antes de retomar."
+      : "O Google Ads não confirmou a operação. Confira a conta e o resultado antes de tentar novamente.");
+  }
+  if (action === "finish") return finish(session, input);
   throw denied();
 }

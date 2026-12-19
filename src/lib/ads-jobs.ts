@@ -26,7 +26,7 @@ import { channel, field, makePlan, privateMap, recordStep, video, type Input, ch
 import { prisma } from "./db";
 import { ApiError } from "./errors";
 import { todayKey } from "./time";
-import { pngData } from "./ads-script";
+import { pngData } from "./ads-button-plan";
 import { notifyAgentTask } from "./agent-task-notification";
 import { channelTask } from "./ads-channel";
 import { randomUUID } from "node:crypto";
@@ -120,7 +120,7 @@ export async function adsConfig(userId: string): Promise<AdsConfig> {
   };
 }
 
-export async function getAds(userId: string, id: string): Promise<AdsView> {
+export async function getAds(userId: string, id: string, includeTag = false): Promise<AdsView> {
   if (!adsCard(id)) throw unavailable();
   const job = await prisma.agentJob.findFirst({
     where: task(userId, id),
@@ -131,7 +131,7 @@ export async function getAds(userId: string, id: string): Promise<AdsView> {
   if (order.cancelled) throw unavailable();
   if ((order.run || (order.activationFlow && order.campaign && !order.pageViewInstalled)) && job.status !== "adsBusy")
     order.executionError = true;
-  // Este aviso da versão anterior só era gravado se nenhum script obteve o plano de execução.
+  // Este aviso da versão anterior só era gravado se nenhum executor recebeu o plano de execução.
   // O lock antigo já foi revogado. Nunca liberar aqui uma falha após o início no Google.
   const legacy = !order.run && job.message === "Confira o conector, o perfil e a autorização do Google antes de tentar novamente.";
   const expired = order.run?.phase === "connector" || order.run?.phase === "editor";
@@ -141,6 +141,7 @@ export async function getAds(userId: string, id: string): Promise<AdsView> {
     delete order.executionError;
   }
   delete order.run;
+  if (!includeTag) delete order.pageViewTag;
   // As ordens abertas antes da atualização também recebem a prévia. Preserve
   // os textos efetivamente enviados nas finalizadas, sem recriar o histórico.
   if (!order.campaign) order.campaignCopy = campaignCopy(order);
@@ -225,66 +226,6 @@ export async function createAds(userId: string, body: Input) {
     });
   });
   return getAds(userId, orderId);
-}
-
-function scriptReceipt(order: AdsOrder, step: "goals" | "campaign", raw: unknown) {
-  const invalid = () =>
-    new ApiError(400, "Cole a linha ONERUNDRED do registro de execução desta ordem e confira a conta.");
-  if (typeof raw !== "string" || raw.length > 1500 || !raw.trim().startsWith("ONERUNDRED:")) throw invalid();
-  let value: Record<string, unknown>;
-  try {
-    value = JSON.parse(raw.trim().slice("ONERUNDRED:".length));
-  } catch {
-    throw invalid();
-  }
-  if (!value || value.orderId !== order.id || value.action !== step || value.customerId !== order.customerId)
-    throw invalid();
-  function numeric(v: unknown) {
-    if (typeof v !== "string" || !/^[1-9]\d{0,18}$/.test(v)) throw invalid();
-    return v;
-  }
-  if (step === "goals") {
-    const purchase = numeric(value.purchase),
-      pageView = numeric(value.pageView);
-    if (purchase === pageView) throw invalid();
-    order.purchase = purchase;
-    order.pageView = pageView;
-  } else {
-    if (value.status !== "PAUSED") throw invalid();
-    const id = numeric(value.campaignId);
-    order.campaign = { id, url: "https://ads.google.com/aw/campaigns?campaignId=" + id };
-  }
-}
-
-export async function adsScript(userId: string, id: string, body: Input) {
-  const { order, status, version } = await getAds(userId, id);
-  const step = nextStep(order);
-  if (
-    version !== body.version ||
-    !order.profileNo ||
-    order.activationFlow ||
-    status !== "ads" ||
-    (step !== "campaign" && step !== "goals") ||
-    body.step !== step ||
-    body.customerId !== order.customerId ||
-    !/^\d{10}$/.test(order.customerId)
-  )
-    throw conflict();
-  requireYes(body.confirmed);
-  await assertDomain(userId, order);
-  let logo: string | undefined;
-  if (step === "campaign") {
-    requireYes(order.commercial || body.commercial);
-    if (!order.videoId || !order.page?.link || !order.purchase || !order.pageView || body.dailyBudget !== dailyBudget)
-      throw conflict();
-    const asset = await easePage(order, "get");
-    if (asset.page.link !== order.page.link) throw conflict();
-    if (order.videoSource !== "manual" || !order.complete.includes("channel"))
-      throw new ApiError(409, "Confirme a criação do canal e o link do vídeo antes de preparar a campanha.");
-    logo = asset.logo;
-  }
-  const { buildAdsScript } = await import("./ads-script");
-  return { script: buildAdsScript(order, step, logo) };
 }
 
 async function perform(userId: string, o: AdsOrder, step: AdsStep, body: Input, upload?: Upload) {
@@ -382,10 +323,7 @@ async function perform(userId: string, o: AdsOrder, step: AdsStep, body: Input, 
     }
     case "goals": {
       requireYes(body.confirmed);
-      if (o.profileNo) {
-        scriptReceipt(o, step, body.receipt);
-        break;
-      }
+      if (o.profileNo) throw conflict();
       const goals = await ensureGoogleGoals(o.customerId);
       o.purchase = goals.purchase;
       o.pageView = goals.pageView;
@@ -413,10 +351,7 @@ async function perform(userId: string, o: AdsOrder, step: AdsStep, body: Input, 
       requireYes(o.commercial || body.commercial);
       if (body.dailyBudget !== dailyBudget || !o.videoId || !o.page?.link || !o.purchase || !o.pageView)
         throw conflict();
-      if (o.profileNo) {
-        scriptReceipt(o, step, body.receipt);
-        break;
-      }
+      if (o.profileNo) throw conflict();
       const { page, logo } = await easePage(o, "get");
       if (page.link !== o.page.link) throw new ApiError(409, "Confira a publicação e o domínio no Easefy.");
       await checkYouTube({ videoId: o.videoId, channelId: o.channelId });
@@ -583,7 +518,7 @@ export async function advanceAds(
   upload?: Upload,
   source: "user" | "poll" | "queue" = "user",
 ) {
-  const current = await getAds(userId, id);
+  const current = await getAds(userId, id, true);
   const o = current.order;
   const step = nextStep(o);
   const queued = source === "queue";

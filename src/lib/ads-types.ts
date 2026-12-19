@@ -10,7 +10,7 @@ export const adsSteps = {
   video: "Vídeo de 10 segundos no YouTube",
   goals: "Compra e visualização de página",
   billing: "Pagamento e tags conferidos por você",
-  campaign: "Campanha criada em pausa",
+  campaign: "Criação da campanha de vídeo",
   activate: "Ativação no Google Ads",
 } as const;
 export type AdsStep = keyof typeof adsSteps;

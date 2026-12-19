@@ -1,0 +1,404 @@
+// DOM local em português. Nenhum navegador, serviço ou credencial externa.
+"use strict";
+/* eslint-disable @typescript-eslint/no-require-imports -- Teste CommonJS autônomo do Node 24. */
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const vm = require("node:vm");
+const { parse } = require("next/dist/compiled/node-html-parser");
+const { ensureGoals } = require("./adspower-goals.cjs");
+
+const plan = { url: "https://store.exemplo.shop/store" };
+const saved = { purchase: "181", pageView: "282", pageViewConversionId: "10987654321", pageViewLabel: "AB_cd-01" };
+const purchase = { name: "Onerundred - Compra", id: "181", source: "Site", role: "Principal", category: "Compra" };
+const pageView = { name: "Onerundred - Visualização de página", id: "282", source: "Site", role: "Secundária", category: "Visualização de página" };
+const button = (op, name) => '<button data-click="' + op + '">' + name + '</button>';
+const heading = title => "<h1>" + title + "</h1>";
+const action = id => "/aw/conversions/detail?ocid=54&ctId=" + id;
+const input = name => '<input aria-label="' + name + '">';
+
+function fixture(options = {}) {
+  const events = [], urls = [], progress = [];
+  let expanded = false;
+  let pending = null;
+  let waits = 0, google = false, phones = true, website = false;
+  const goals = (options.goals || [purchase, pageView]).map(item => ({ ...item }));
+  let screen = "overview", selected, category, name = "", role = "", host = "", form;
+  const show = (page, html) => {
+    screen = page;
+    form = parse("<body><main>" + html + "</main></body>");
+    for (const el of form.querySelectorAll("*")) {
+      el.getClientRects = () => el.closest('[data-old]') ? [] : [1];
+      el.contains = child => child === el || el.querySelectorAll("*").includes(child);
+      el.click = () => click(el.getAttribute("data-click"));
+      el.value = el.getAttribute("value") || "";
+      el.dispatchEvent = () => {
+        if (el.getAttribute("aria-label")?.startsWith("Nome da conversão")) name = el.value;
+        if (el.getAttribute("aria-label") === "URL da página da Web") host = el.value;
+        if (/domínio do site/i.test(el.getAttribute("aria-label"))) host = el.value;
+      };
+    }
+  };
+  const row = g => "<tr><td>" + (options.unlinked
+    ? '<button role="link" data-click="open-' + g.id + '">' + g.name + "</button>"
+    : '<a data-click="open-' + g.id + '" href="' + (g.link || action(g.id)) + '">' + g.name + "</a>") +
+    "</td><td>" + g.category + "</td><td>" + g.source + "</td><td>" + g.role + "</td><td>" + (g.host || "") + "</td></tr>";
+  const summary = () => show("summary", heading("Resumo") + button("create", "Criar ação de conversão") +
+    (options.loading ? '<div aria-busy="true">Carregando...</div>' :
+      goals.length ? '<table><tr><th>Ação de conversão</th><th>Meta</th><th>Origem</th><th>Otimização da ação</th></tr>' +
+        goals.map(row).join("") + "</table><p>" + (options.count || "1 - " + goals.length + " de " + goals.length) + "</p>"
+        : "<p>Nenhuma ação de conversão</p>"));
+  function allActions() {
+    const cells = values => '<div role="row">' + values.map(v => '<div role="gridcell">' + v + '</div>').join("") + "</div>";
+    const actions = goals.map(g => "<div>" + g.category + "</div>" +
+      cells(["ativado", '<a role="link" data-click="open-' + g.id + '">' + g.name + "</a>", g.source, "Conversões pendentes", g.role])).join("");
+    show("all", heading("Todas as conversões") + button("create", "Nova conversão") + "<span>Status: " + (options.filter || "Todos") + "</span>" +
+      '<div role="grid"><div role="row"><div role="columnheader">Ação de conversão</div><div role="columnheader">Origem da conversão</div></div>' +
+      "<div>Leads de chamadas telefônicas</div>" + cells(["Selecionar linha", "ativado", "AI-qualified call leads", "Chamadas a partir de anúncios", "Conversões pendentes", "Principal", "Todas"]) +
+      actions + cells(["Total: todas as ações de conversão", "0,00"]) + "</div>");
+  }
+  function tagPanel() {
+    show("sources", '<div role="dialog">' + heading("Medir conversões no seu site") +
+      '<input type="url" aria-label="URL da página da Web" value="' + host + '">' +
+      '<p>Conectar usando a tag do Google</p><p>Tag do Google</p>' +
+      button("info", "Escolha a tag do Google para criar conversões no Google Ads ou no Google Tag Manager") +
+      '<div role="checkbox" aria-checked="' + google + '" data-click="google"></div>' +
+      (options.conflict ? '<div role="checkbox" aria-checked="false"></div>' : "") +
+      button("sourceDone", "Concluído") + button("cancel", "Cancelar") + '</div>' +
+      '<div role="checkbox" aria-checked="false" data-click="unrelated"></div>');
+  }
+  function sources(popup = false) {
+    const box = (key, label, on) => options.grouped
+      ? '<div><div role="checkbox" aria-checked="' + on + '" data-click="' + key + '"></div><div>' + label + '</div></div>'
+      : '<div role="checkbox" aria-checked="' + on + '" data-click="' + key + '">' + label + "</div>";
+    show("sources", (popup ? button("later", "Mostrar-me mais tarde") : "") +
+      (website ? '<div data-old>' + heading("Medir conversões no seu site") +
+        '<input type="url" aria-label="URL da página da Web" value="https://outra.example.org/">' + button("oldVerify", "Verificar") + '</div>' : "") +
+      box("website", "Conversões em um site", true) +
+      (website ? "<p>" + (options.changed || host) + "</p>" : "<p>https://outra.example.org/</p>") +
+      button("url", "Editar fontes de dados") +
+      box("app", "Conversões em um app", false) + box("phones", "Conversões de chamadas telefônicas", phones) +
+      box("offline", "Conversões off-line", false) + button("categories", "Salvar e continuar"));
+  }
+  const detail = () => show("detail", heading(selected.name) + "<p>" + selected.category + " · Site · " + selected.role + "</p>" +
+    button("edit", "Editar configurações") + button("setup", "Configuração da tag") + button("summary", "Resumo"));
+  const radio = (choice, checked) => '<button role="radio" data-click="' + choice + '" aria-checked="' +
+    (choice === checked) + '">' + choice + "</button>";
+  function categoryList(expanded = false) {
+    if (!options.real)
+      return show("create", heading("Escolha uma categoria") + button("Compra", "Compra") + button("Visualização", "Visualização de página"));
+    const buy = button("Compra", "<span>Compra</span> Quando alguém efetua uma compra ou conclui o processo de finalização da compra");
+    const view = button("Visualização", "<span>Visualização de página</span> Quando alguém visualiza uma página importante");
+    return show("create", heading("Agrupe suas conversões") + "<p>Escolha uma categoria para criar ações de conversão</p>" +
+      buy + (expanded ? view : button("expand", "Ver tudo")));
+  }
+  function eventPage(state) {
+    const header = heading("Criar e medir conversões") + "<span>" + category.category + "</span>";
+    const done = state === "ready";
+    const background = header + (done
+      ? "<span>Origem da conversão</span><span>Evento</span><span>Minha conta</span><span>" + (options.wrongRole || role) +
+        "</span><p>Você precisará instalar no seu site o código que vamos fornecer</p>" + button("edit", "Editar configurações") +
+        button("createSave", "Salvar e continuar") : '<button disabled>Salvar e continuar</button>') +
+      button("new", "Criar conversão") + button("another", "Adicionar outra categoria");
+    if (done || state === "closed") return show("create", background);
+    const manual = '<button role="radio" aria-checked="' + (state !== "modal") +
+      '" data-click="manual">Manualmente com código Instale o código no seu site para medir a conversão</button>';
+    const auto = '<button role="radio" aria-checked="false" data-click="auto">Automaticamente sem código ...</button>';
+    const settings = ["settings", "fields"].includes(state) ? button("settings", "Configurações de conversão") : "";
+    const optimize = (key, caption, disabled) => '<button role="radio" data-click="' + key + '" aria-checked="' + (role === key) +
+      '"' + (disabled ? ' disabled' : '') + '>' + caption + '</button>';
+    const config = button("expandRole", "Painel Otimização de ações") + (expanded
+      ? optimize("Principal", "Ação primária utilizada para otimização de lances", false) +
+        optimize("Secundária", "Ação secundária não utilizada para otimização de lances", category === purchase || options.locked)
+      : "");
+    const fields = state === "fields" ? input("Nome da conversão: insira um nome para a conversão.") + config +
+      radio("Todas", role) + radio("Uma", role) : "";
+    const panel = '<div role="dialog">' + heading("Criar uma conversão") + manual + auto + settings + fields +
+      button(state === "fields" ? "confirm" : "premature", "Concluído") + button("cancel", "Cancelar") + '</div>';
+    return show("create", background + panel);
+  }
+  function click(op) {
+    events.push(op);
+    switch (op) {
+      case "goals": if (options.real) return show("conversions", heading("Resumo") + button("all", "Ver todas as ações de conversão"));
+        return show("goals", button("conversions", "Conversões"));
+      case "conversions": return show("conversions", button("summary", "Resumo"));
+      case "summary": return options.real ? allActions() : summary();
+      case "all": return allActions();
+      case "later": return sources();
+      case "phones": phones = !phones; return sources();
+      case "url": return show("sources", heading("Medir conversões no seu site") +
+        '<input type="url" aria-label="URL da página da Web" value="https://sugerido.example.org/">' + button("verify", "Verificar"));
+      case "google": google = !google; return tagPanel();
+      case "sourceDone":
+        if (!google) throw Error("Nenhuma tag");
+        website = true;
+        if (options.slow) { pending = sources; return; }
+        return sources();
+      case "setup":
+        if (selected.id !== pageView.id) throw Error("Não abrir a configuração da Compra");
+        return show("tag", heading(selected.name) +
+        button("tag", options.snippet ? "Instalar a tag por conta própria" : "Usar o Gerenciador de tags do Google"));
+      case "tag": return show("tag", heading(selected.name) +
+        (options.snippet ? "<pre>gtag('event', 'conversion', {'send_to': 'AW-10987654321/AB_cd-01'});</pre>"
+          : "<p>ID de conversão</p><span>10987654321</span><p>Rótulo de conversão</p><span>AB_cd-01</span>" +
+            (options.ambiguousTag ? "<p>Rótulo de conversão</p><span>Outro</span>" : "")));
+      case "edit": return show("edit", heading(selected.name) + button("optimization", "Otimização de meta e ação"));
+      case "optimization": return show("edit", heading(selected.name) + radio("Principal", selected.role) +
+        radio("Secundária", selected.role) + button("save", "Salvar"));
+      case "Todas": case "Uma":
+        for (const choice of form.querySelectorAll('[role="radio"]')) {
+          const key = choice.getAttribute("data-click");
+          if (["Todas", "Uma"].includes(key)) choice.setAttribute("aria-checked", String(key === op));
+        }
+        return;
+      case "Principal": case "Secundária":
+        role = op;
+        for (const radio of form.querySelectorAll('[role="radio"]'))
+          radio.setAttribute("aria-checked", String(radio.getAttribute("data-click") === op));
+        return;
+      case "save": selected.role = role; return detail();
+      case "create":
+        if (options.real) { phones = true; website = false; return sources(true); }
+        if (options.sourceSetup) return show("create", heading("Conversões em um site") + button("editSource", "Editar fontes de dados"));
+        if (options.preconfigured) return show("create", heading(options.preconfigured) + button("categories", "Continuar"));
+        return show("create", heading("Conversões em um site") + input("Domínio do site") + button("verify", "Verificar"));
+      case "editSource": return show("create", input("Insira o domínio do site em que você quer medir as conversões") + button("verify", "Verificar"));
+      case "verify":
+        if (options.real) {
+          urls.push(host);
+          google = false;
+          waits = options.waits || 3;
+          return show("verifying", '<input type="url" aria-label="URL da página da Web" disabled value="' + host + '">');
+        }
+        return show("create", heading(options.site || host) + button("tagSource", "Tag do Google"));
+      case "tagSource": return show("create", heading(host) + button("categories", "Concluído"));
+      case "categories":
+        if (options.real && (phones || !website)) throw Error("Origem errada");
+        {
+          const display = () => categoryList();
+          if (options.slow) { pending = display; return; }
+          return display();
+        }
+      case "expand": return categoryList(true);
+      case "Compra": case "Visualização":
+        category = op === "Compra" ? purchase : pageView;
+        if (options.real) return eventPage(options.autoDialog ? "modal" : "closed");
+        return show("create", heading(category.category) + button("new", "Criar conversão"));
+      case "new": return options.real ? eventPage("modal") : show("create", heading(category.category) + button("manual", "Manualmente usando código"));
+      case "settings": expanded = false; return eventPage("fields");
+      case "expandRole": expanded = true; return eventPage("fields");
+      case "manual":
+        role = "Principal";
+        if (options.real) {
+          pending = () => eventPage("settings");
+          return eventPage("loading");
+        }
+        return show("create", heading(category.category) + input("Nome da conversão") + radio("Principal", role) + radio("Secundária", role) +
+          (options.sourceSetup ? radio("Todas", role) + radio("Uma", role) : "") + button("confirm", "Concluído"));
+      case "confirm": return options.real ? eventPage("ready") : show("create", heading(name) + "<p>" + role + "</p>" + button("createSave", "Salvar e continuar"));
+      case "createSave":
+        if (!options.lostSave) goals.push({ ...category, name, role });
+        if (options.finish) return show("guide", heading("Resumo e próximas etapas") + button("summary", "Concluir"));
+        return options.real ? allActions() : summary();
+      default:
+        if (!op?.startsWith("open-")) throw Error("controle inesperado");
+        selected = goals.find(g => g.id === op.slice(5));
+        return detail();
+    }
+  }
+  show("overview", options.grouped ? '<nav><div data-click="goals">Metas</div></nav>' : options.real ? '<nav><div tabindex="0" data-click="goals">Metas</div></nav>' : button("goals", "Metas"));
+  function evaluate(fn, ...args) {
+    const path = screen === "all" ? "/aw/conversions/all?ocid=54" :
+      ["sources", "verifying"].includes(screen) || (options.real && screen === "create") ? "/aw/conversions/setup?ocid=54" :
+      ["detail", "tag", "edit"].includes(screen) ? action(options.wrongAction || selected.id)
+      : "/aw/" + (screen === "overview" ? "overview" : "conversions") + "?ocid=54";
+    const document = { body: form.querySelector("body"), querySelectorAll: q => form.querySelectorAll(q), querySelector: q => form.querySelector(q) };
+    const location = new URL(path, "https://ads.google.com");
+    const result = vm.runInNewContext("(" + fn.toString() + ")(...args)", { document, location, URL, Event, args: structuredClone(args) });
+    return result === undefined ? null : structuredClone(result);
+  }
+  const ui = {
+    progress: async code => progress.push(code),
+    eval: async (...args) => evaluate(...args),
+    wait: async (...args) => {
+      let result = evaluate(...args);
+      if (pending && !result) {
+        pending();
+        pending = null;
+        result = evaluate(...args);
+      }
+      if (!result) throw Error("controle ausente");
+      return result;
+    },
+    check: async () => {
+      events.push("check");
+      if (options.switchAccount && screen === "edit") throw Object.assign(Error(), { code: "ACCOUNT" });
+      return true;
+    },
+    sleep: async ms => {
+      if (screen === "verifying" && ms === 500 && --waits <= 0) tagPanel();
+    },
+  };
+  return { events, goals, ui, urls, progress };
+}
+
+test("lê IDs dos links e somente a tag de PageView, sem alterar ações existentes", async () => {
+  for (const snippet of [false, true]) {
+    const f = fixture({ snippet });
+    assert.deepEqual(await ensureGoals(f.ui, plan), saved);
+    assert.deepEqual(f.events.slice(0, 3), ["goals", "conversions", "summary"]);
+    assert.ok(!f.events.some(k => ["create", "save", "open-181"].includes(k)));
+    assert.equal(f.events.filter(k => k === "tag").length, 1);
+  }
+});
+
+test("sem conta, tabela ou ação inequívoca não salva nem cria uma duplicata", async () => {
+  for (const options of [
+    { loading: true }, { count: "1 - 2 de 5" }, { goals: [purchase, pageView, { ...pageView, id: "345" }] },
+    { goals: [{ ...purchase, role: "Secundária" }, pageView] },
+    { goals: [purchase, { ...pageView, source: "Google Analytics (GA4)" }] },
+    { goals: [purchase, { ...pageView, link: action("282").replace("ocid=54", "ocid=55") }] },
+    { goals: [purchase, { ...pageView, link: "/aw/conversions/detail?ocid=54" }] },
+    { wrongAction: "181" }, { ambiguousTag: true },
+  ]) {
+    const f = fixture(options);
+    await assert.rejects(ensureGoals(f.ui, plan), e => /^(GOALS|PURCHASE|PAGEVIEW|PAGEVIEW_TAG)$/.test(e.code));
+    assert.ok(!f.events.some(k => ["save", "create", "createSave"].includes(k)));
+    if (options.wrongAction) assert.ok(!f.events.includes("tag"));
+  }
+});
+
+test("preserva os IDs da ordem e não cria metas para URL inválida ou outra conta", async () => {
+  for (const change of [{ purchase: "555" }, { pageView: "666" }, { url: "http://127.0.0.1/store" }, { url: plan.url + "?x=1" }]) {
+    const f = fixture();
+    await assert.rejects(ensureGoals(f.ui, { ...plan, ...change }));
+    assert.ok(!f.events.some(k => ["save", "create", "createSave"].includes(k)));
+  }
+});
+
+test("reclassifica somente o PageView de site e confirma a conta antes de salvar", async () => {
+  const goals = [purchase, { ...pageView, role: "Principal" }];
+  const f = fixture({ goals });
+  assert.deepEqual(await ensureGoals(f.ui, plan), saved);
+  assert.equal(f.events.filter(k => k === "save").length, 1);
+  assert.equal(f.events[f.events.indexOf("save") - 1], "check");
+  assert.equal(f.goals[1].role, "Secundária");
+  const mismatch = fixture({ goals, switchAccount: true });
+  await assert.rejects(ensureGoals(mismatch.ui, plan), { code: "ACCOUNT" });
+  assert.ok(!mismatch.events.includes("save"));
+});
+
+test("cria as duas metas de site ausentes e relê os IDs após cada gravação", async () => {
+  const f = fixture({ goals: [] });
+  assert.deepEqual(await ensureGoals(f.ui, plan), saved);
+  assert.deepEqual(f.goals, [purchase, pageView]);
+  assert.equal(f.events.filter(k => k === "createSave").length, 2);
+  f.events.forEach((op, i) => { if (op === "createSave") assert.equal(f.events[i - 1], "check"); });
+});
+
+test("não segue em site divergente nem reenvia depois de gravação incerta", async () => {
+  const mismatch = fixture({ goals: [], site: "outra.example.org" });
+  await assert.rejects(ensureGoals(mismatch.ui, plan));
+  assert.ok(!mismatch.events.includes("createSave"));
+  const uncertain = fixture({ goals: [], lostSave: true });
+  await assert.rejects(ensureGoals(uncertain.ui, plan));
+  assert.equal(uncertain.events.filter(k => k === "createSave").length, 1);
+});
+
+test("confere o recurso na página da ação se só houver um botão de detalhe na linha", async () => {
+  const f = fixture({ unlinked: true });
+  assert.deepEqual(await ensureGoals(f.ui, plan), saved);
+  assert.equal(f.events.filter(k => k === "setup").length, 1);
+  assert.ok(!f.events.includes("create"));
+});
+
+test("site já configurado passa pela confirmação final sem reabrir o assistente nem duplicar a compra", async () => {
+  const f = fixture({ goals: [purchase], preconfigured: "store.exemplo.shop", finish: true });
+  assert.deepEqual(await ensureGoals(f.ui, plan), saved);
+  assert.equal(f.events.filter(k => k === "create").length, 1);
+  assert.equal(f.events.filter(k => k === "createSave").length, 1);
+});
+
+test("destino divergente na grade ou na fonte já configurada impede até a confirmação", async () => {
+  for (const options of [
+    { goals: [purchase], preconfigured: "errado.example.org" },
+    { goals: [purchase, { ...pageView, host: "errado.example.org" }] },
+  ]) {
+    const f = fixture(options);
+    await assert.rejects(ensureGoals(f.ui, plan));
+    assert.ok(!f.events.some(k => ["save", "tag", "confirm", "createSave"].includes(k)));
+  }
+});
+
+test("não aceita outro destino de conversão em uma ordem com PageView registrado", async () => {
+  for (const wrong of [{ pageViewConversionId: "199" }, { pageViewLabel: "OUTRO" }]) {
+    const f = fixture();
+    await assert.rejects(ensureGoals(f.ui, { ...plan, ...saved, ...wrong }), { code: "PAGEVIEW_TAG" });
+  }
+});
+
+test("seleciona a fonte do site, mede todas as compras e apenas uma visualização por clique quando disponível", async () => {
+  const f = fixture({ goals: [], sourceSetup: true, finish: true });
+  assert.deepEqual(await ensureGoals(f.ui, plan), saved);
+  assert.deepEqual(f.events.filter(k => ["editSource", "Todas", "Uma"].includes(k)), ["editSource", "Todas", "editSource", "Uma"]);
+});
+
+test("grade Todas as conversões ignora chamadas, restringe o assistente ao site e verifica o link completo", async () => {
+  const f = fixture({ real: true, goals: [], waits: 251 });
+  assert.deepEqual(await ensureGoals(f.ui, plan), saved);
+  assert.deepEqual(f.urls, [plan.url, plan.url]);
+  assert.deepEqual(f.progress, ["PURCHASE", "SITE", "SITE", "PAGEVIEW", "SITE", "SITE"]);
+  assert.deepEqual(f.events.slice(0, 6), ["goals", "all", "create", "later", "phones", "url"]);
+  assert.equal(f.events.filter(k => k === "phones").length, 2);
+  assert.equal(f.events.filter(k => k === "verify").length, 2);
+  assert.equal(f.events.filter(k => k === "google").length, 2);
+  assert.deepEqual(f.events.filter(k => ["Compra", "expand", "Visualização", "oldVerify"].includes(k)), ["Compra", "expand", "Visualização"]);
+  assert.deepEqual(f.goals, [purchase, pageView]);
+});
+
+test("categoria da linha anterior permite reutilizar site e filtro incompleto impede criar novamente", async () => {
+  const f = fixture({ real: true, goals: [{ ...purchase, name: "Pagamento" }, { ...pageView, name: "Visita" }] });
+  assert.deepEqual(await ensureGoals(f.ui, plan), saved);
+  assert.ok(!f.events.includes("create"));
+  const filtered = fixture({ real: true, goals: [], filter: "Ativadas" });
+  await assert.rejects(ensureGoals(filtered.ui, plan));
+  assert.ok(!filtered.events.includes("create"));
+});
+
+test("aguarda até 360s sem verificar outra vez e interrompe se a tag for ambígua ou o resumo mudar o destino", async () => {
+  for (const options of [{ waits: 721 }, { conflict: true }, { changed: plan.url + "/outra" }]) {
+    const f = fixture({ real: true, goals: [], ...options });
+    await assert.rejects(ensureGoals(f.ui, plan));
+    assert.equal(f.events.filter(k => k === "verify").length, 1);
+    assert.ok(!f.events.some(k => ["unrelated", "categories", "createSave"].includes(k)));
+  }
+});
+
+test("menu lateral por texto e checkboxes com rótulos adjacentes identificam só o site", async () => {
+  const f = fixture({ real: true, goals: [purchase], grouped: true });
+  assert.deepEqual(await ensureGoals(f.ui, plan), saved);
+  assert.deepEqual(f.events.slice(0, 8), ["goals", "all", "open-181", "summary", "create", "later", "phones", "url"]);
+});
+
+test("transições lentas não repetem as confirmações do painel nem das fontes", async () => {
+  const f = fixture({ real: true, goals: [purchase], slow: true });
+  assert.deepEqual(await ensureGoals(f.ui, plan), saved);
+  for (const key of ["sourceDone", "categories", "verify", "createSave"]) assert.equal(f.events.filter(k => k === key).length, 1);
+});
+
+test("painel automático aguarda as configurações e não usa botões do fundo nem confirma antes da hora", async () => {
+  const f = fixture({ real: true, goals: [purchase], autoDialog: true });
+  assert.deepEqual(await ensureGoals(f.ui, plan), saved);
+  assert.deepEqual(f.events.filter(k => ["new", "manual", "settings", "premature", "confirm", "createSave"].includes(k)),
+    ["manual", "settings", "confirm", "createSave"]);
+  const wrong = fixture({ real: true, goals: [purchase], wrongRole: "Principal" });
+  await assert.rejects(ensureGoals(wrong.ui, plan));
+  assert.ok(!wrong.events.includes("createSave"));
+});
+
+test("a verificação acima de 150s sinaliza progresso a cada minuto antes de configurar as ações", async () => {
+  const f = fixture({ real: true, goals: [purchase], waits: 715 });
+  assert.deepEqual(await ensureGoals(f.ui, plan), saved);
+  assert.deepEqual(f.progress, ["PAGEVIEW", "SITE", "SITE", "SITE", "SITE", "SITE"]);
+  assert.equal(f.events.filter(k => k === "expandRole").length, 1);
+});

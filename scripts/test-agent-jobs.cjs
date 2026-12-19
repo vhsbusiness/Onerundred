@@ -979,15 +979,9 @@ test("AdsPower · restringe conta e comprovantes à ordem e dispensa OAuth do Go
     const v=await ad.send("goals",{confirmed:true,receipt:receipt({...goals,...mismatch})});
     assert.equal(nextStep(v.order),"goals");
   }
-  assert.equal(nextStep((await ad.send("goals",{confirmed:true,receipt:receipt(goals)})).order),"billing");
+  // Comprovantes do editor antigo, mesmo válidos, não movimentam mais o cartão.
+  assert.equal(nextStep((await ad.send("goals",{confirmed:true,receipt:receipt(goals)})).order),"goals");
   assert.equal(api.goals.mock.callCount(),0);
-  await ad.send("billing",{tagsReady:true,paymentReady:true});
-  const confirm = {commercial:true,dailyBudget:30,confirmed:true};
-  const finish = status => ad.send("campaign",{...confirm,receipt:receipt({action:"campaign",campaignId:"12345",status})});
-  assert.equal((await finish("ENABLED")).status,"ads");
-  const done = await finish("PAUSED");
-  assert.equal(done.status,"done");
-  assert.equal(done.order.campaign.id,"12345");
   assert.equal(api.campaign.mock.callCount(),0);
   const wrong = await adsTask(id,{profileNo:"114"});
   assert.equal(wrong.initial.order.customerId,"");
@@ -1372,15 +1366,10 @@ test("Automático · conclui a tarefa do canal, salva um MP4 e aguarda o link se
   await assert.rejects(startProfileVideo(id,ad.id,{...binding,confirmCost:true,retryChecked:true,version:ready.version}),{status:409});
   const next=await ad.send("video",{...binding,manual:true,videoId:"https://youtu.be/"+adVideo.videoId});
   assert.equal(nextStep(next.order),"goals");
-  const receipt=fields=>"ONERUNDRED:"+JSON.stringify({customerId:binding.customerId,orderId:ad.id,...fields});
-  await ad.send("goals",{confirmed:true,receipt:receipt({action:"goals",purchase:"1234",pageView:"5678"})});
   await refreshAds();
-  assert.equal(nextStep((await ad.read()).order),"billing");
-  const billing=await ad.send("billing",{paymentReady:true,tagsReady:true,commercial:true});
-  assert.equal(billing.order.commercial,true);
+  assert.equal(nextStep((await ad.read()).order),"goals");
   assert.equal(generate.mock.callCount(),1);
   assert.equal(api.campaign.mock.callCount(),0);
-  assert.equal((await ad.send("campaign",{confirmed:true,dailyBudget:30,receipt:receipt({action:"campaign",campaignId:"1234",status:"PAUSED"})})).status,"done");
 });
 
 test("Automático · se o Cloud perde a resposta, o agente não repete a geração", async t => {
@@ -1636,14 +1625,7 @@ async function adsAtRun(t,extra={}) {
   const run=lib("ads-run");
   const prepare=async (extra={})=>run.prepareRun(id,{...identity,version:(await ad.read()).version,commercial:true,...extra});
   const call=(action,fields)=>run.executeRun({...identity,...fields,action},"Bearer "+(fields.ticket||fields.runToken));
-  const claim=async grant=>{
-    const result=await call("claim",grant);
-    assert.match(result.script,/^\/\/ Onerundred · Google Ads/);
-    assert.ok(!result.script.includes(grant.ticket));
-    const tokens=[...new Set(result.script.match(/[a-zA-Z0-9_-]{43}/g))];
-    assert.equal(tokens.length,1);
-    return {ticket:tokens[0]};
-  };
+  const claim=grant=>call("buttonsStart",grant);
   return {id,ad,wait,api,branch,identity,prepare,call,claim,run,order,tag};
 }
 
@@ -1660,17 +1642,17 @@ test("Conector Ads · só a ordem correta resgata e inicia uma vez, sem credenci
   assert.equal((await ad.read()).status,"adsBusy");
   assert.ok(!JSON.stringify(await ad.read()).includes(grant.ticket));
   assert.equal((await ad.read()).order.run,undefined);
-  await assert.rejects(run.executeRun({...grant,action:"claim"},""),{status:403});
+  await assert.rejects(run.executeRun({...grant,action:"buttonsStart"},""),{status:403});
   for(const extra of [{profileNo:"115"},{customerId:"1234567890"},{ticket:"x".repeat(43)}])
-    await assert.rejects(call("claim",{...grant,...extra}));
-  const session=await claim(grant);
+    await assert.rejects(call("buttonsStart",{...grant,...extra}));
+  const start=await claim(grant);
   await assert.rejects(claim(grant));
   await assert.rejects(call("start",grant));
-  const start=await call("start",session);
+  assert.notEqual(start.runToken,grant.ticket);
   assert.equal(start.stage,"both");
   assert.ok(start.plan.logo);
   assert.equal(start.plan.creative.headlines.length,5);
-  await assert.rejects(call("start",session));
+  await assert.rejects(call("start",start));
   await assert.rejects(run.connectorFailed(id,grant));
   const finish={runToken:start.runToken,purchase:"100",pageView:"200",campaignId:"300",status:"PAUSED",pageViewConversionId:"123456789",pageViewLabel:"AbC-D_efG-h12_34-567"};
   await assert.rejects(call("finish",{...finish,pageViewLabel:"<script>"}));
@@ -1695,10 +1677,10 @@ test("Conector Ads · só a ordem correta resgata e inicia uma vez, sem credenci
   assert.equal(nextStep(approved.order),"activate");
   assert.equal(approved.status,"ads");
   await assert.rejects(lib("ads-delete").deleteAdsOrder(id,{cardId:ad.id,confirmed:true,version:approved.version}));
-  const activation=await call("start",await claim(await prepare()));
+  const activation=await claim(await prepare());
   assert.equal(activation.stage,"activate");
   assert.equal(activation.plan.campaignId,"300");
-  assert.equal(activation.plan.logo,undefined);
+  assert.ok(activation.plan.logo);
   const proof={...finish,status:"ENABLED",runToken:activation.runToken};
   await assert.rejects(call("finish",{...proof,campaignId:"322"}));
   assert.equal((await call("finish",proof)).ok,true);
@@ -1710,10 +1692,10 @@ test("Conector Ads · só a ordem correta resgata e inicia uma vez, sem credenci
 
 const autoReceipt = {purchase:"500",pageView:"600",campaignId:"700",status:"PAUSED",pageViewConversionId:"801",pageViewLabel:"Pv_900"};
 const autoOptions = {autoActivate:true,dailyBudget:30};
-test("Ativação direta · a criação e o PageView antecedem um segundo comprovante no mesmo script",async t=>{
+test("Ativação direta · a criação e o PageView antecedem um segundo comprovante na mesma sessão",async t=>{
   const {ad,prepare,claim,call,tag}=await adsAtRun(t,autoOptions);
   const first=await prepare();
-  const start=await call("start",await claim(first));
+  const start=await claim(first);
   assert.equal(start.stage,"both");
   const creation={...autoReceipt,runToken:start.runToken};
   await assert.rejects(call("finish",{...creation,status:"ENABLED"}));
@@ -1750,7 +1732,7 @@ test("Ativação direta · a criação e o PageView antecedem um segundo comprov
 test("Ativação direta · sem PageView não ativa, a recuperação reaproveita a mesma campanha",async t=>{
   const {id,ad,prepare,claim,call,tag,run}=await adsAtRun(t,autoOptions);
   tag.mock.mockImplementationOnce(async()=>{throw Error("falha simulada")});
-  const start=await call("start",await claim(await prepare()));
+  const start=await claim(await prepare());
   const receipt=await call("finish",{...autoReceipt,runToken:start.runToken});
   assert.equal(receipt.activation,undefined);
   const blocked=await ad.read();
@@ -1760,13 +1742,13 @@ test("Ativação direta · sem PageView não ativa, a recuperação reaproveita 
   const ready=await run.retryPageView(id,{cardId:ad.id,version:blocked.version});
   assert.equal(ready.order.pageViewInstalled,true);
   assert.equal(nextStep(ready.order),"activate");
-  const resumed=await call("start",await claim(await prepare()));
+  const resumed=await claim(await prepare());
   assert.equal(resumed.stage,"activate");
   assert.equal(resumed.plan.campaignId,"700");
 });
 test("Ativação direta · ignora sinal de ativação na retomada de uma ordem manual e rejeita orçamento divergente",async t=>{
   const {prepare,claim,call,ad}=await adsAtRun(t);
-  const start=await call("start",await claim(await prepare(autoOptions)));
+  const start=await claim(await prepare(autoOptions));
   const result=await call("finish",{...autoReceipt,runToken:start.runToken,autoActivate:true});
   assert.equal(result.activation,undefined);
   assert.equal(nextStep((await ad.read()).order),"billing");
@@ -1782,7 +1764,7 @@ test("Conector Ads · recupera a falha antiga de envio sem liberar falha posteri
   assert.equal((await ad.read()).order.executionError,true);
   await save("Confira o conector, o perfil e a autorização do Google antes de tentar novamente.");
   assert.equal((await ad.read()).order.executionError,undefined);
-  const start=await call("start",await claim(await prepare()));
+  const start=await claim(await prepare());
   assert.equal(start.stage,"both");
 });
 
@@ -1800,28 +1782,25 @@ test("Conector Ads · falha antes do envio permite retomar em outra aba uma úni
   assert.equal(view.status,"ads");
   await assert.rejects(claim(grant));
   const next=await prepare({version:retry.version});
-  const session=await claim(next);
-  const result=await run.connectorFailed(id,{...next,code:"uncertain"});
-  assert.equal(result.pending,true);
+  const start=await claim(next);
+  await assert.rejects(run.connectorFailed(id,{...next,code:"uncertain"}));
   assert.equal((await ad.read()).status,"adsBusy");
-  const start=await call("start",session);
   await assert.rejects(run.connectorFailed(id,{...next,code:"unavailable"}));
   assert.equal(start.stage,"both");
 });
 
-test("Conector Ads · identidade, permissão e erros persistentes de editor não disparam novas abas sem limite",async t=>{
+test("Conector Ads · identidade, permissão e erros persistentes de carregamento não disparam novas abas sem limite",async t=>{
   const {id,ad,prepare,claim,run,call}=await adsAtRun(t);
   for (const code of ["identity","authorization"]) {
     const grant=await prepare();
-    if (code==="authorization") await claim(grant);
     assert.equal((await run.connectorFailed(id,{...grant,code})).retryAfterMs,undefined);
     assert.equal((await ad.read()).order.executionError,true);
   }
   for(let i=0;i<3;i++){
-    const grant=await prepare(),session=await claim(grant);
+    const grant=await prepare(),session=grant;
     const result=await run.connectorFailed(id,{...grant,code:"editor"});
     assert.equal(!!result.retryAfterMs,i<2);
-    await assert.rejects(call("start",session));
+    await assert.rejects(claim(session));
   }
   assert.equal((await ad.read()).order.executionError,true);
 });
@@ -1829,12 +1808,12 @@ test("Conector Ads · identidade, permissão e erros persistentes de editor não
 test("Conector Ads · não repete operação sem retorno, expira e revoga autorizações antigas",async t=>{
   const {id,ad,prepare,claim,call,run}=await adsAtRun(t);
   const grant=await prepare();
-  const session=await claim(grant);
+  const session=grant;
   await run.connectorFailed(id,{...grant,code:"authorization"});
   assert.equal((await ad.read()).order.executionError,true);
-  await assert.rejects(call("start",session));
+  await assert.rejects(claim(session));
   const grant2=await prepare();
-  const start=await call("start",await claim(grant2));
+  const start=await claim(grant2);
   await call("failed",{runToken:start.runToken});
   const stopped=await ad.read();
   assert.equal(stopped.status,"ads");
@@ -1842,12 +1821,12 @@ test("Conector Ads · não repete operação sem retorno, expira e revoga autori
   await assert.rejects(call("failed",{runToken:start.runToken}));
   const expired=await prepare();
   await prisma.agentJob.update({where:{cardId:ad.id},data:{updatedAt:new Date(Date.now()-660_000)}});
-  await assert.rejects(call("claim",expired));
+  await assert.rejects(call("buttonsStart",expired));
   await refreshAds();
   assert.equal((await ad.read()).order.executionError,undefined);
   assert.equal((await ad.read()).order.run,undefined);
   await assert.rejects(claim(expired));
-  const running=await call("start",await claim(await prepare()));
+  const running=await claim(await prepare());
   await prisma.agentJob.update({where:{cardId:ad.id},data:{updatedAt:new Date(Date.now()-660_000)}});
   await refreshAds();
   assert.equal((await ad.read()).order.executionError,true);
@@ -1857,7 +1836,7 @@ test("Conector Ads · não repete operação sem retorno, expira e revoga autori
 
 test("PageView no Easefy · repete só a instalação e impede ativação com publicação incerta",async t=>{
   const {id,ad,prepare,call,claim,run,tag}=await adsAtRun(t);
-  const {runToken}=await call("start",await claim(await prepare()));
+  const {runToken}=await claim(await prepare());
   tag.mock.mockImplementationOnce(async()=>{throw Error("sem confirmação");});
   const result={runToken,purchase:"100",pageView:"200",campaignId:"3111",status:"PAUSED",
     pageViewConversionId:"123456789",pageViewLabel:"AbC-D_efG-h12_34-567"};
@@ -1909,7 +1888,6 @@ test("Fim da atividade · retomadas do AdsPower preservam o ciclo até o trabalh
   const { checkIdleAgents, listAgentAlerts, beginAgentRequest, endAgentRequest } = notices();
   for (const code of ["busy", "unavailable", "editor"]) {
     const grant = await prepare();
-    if (code === "editor") await claim(grant);
     const retry = await run.connectorFailed(id, { ...grant, code });
     assert.ok(retry.retryAfterMs);
     const { order } = await ad.read();
@@ -1919,7 +1897,7 @@ test("Fim da atividade · retomadas do AdsPower preservam o ciclo até o trabalh
     assert.equal(sent.length, 0);
     assert.equal((await listAgentAlerts(id)).unread, 0);
   }
-  const { runToken } = await call("start", await claim(await prepare()));
+  const { runToken } = await claim(await prepare());
   await checkIdleAgents(later());
   assert.equal(sent.length, 0);
   await call("finish", {
@@ -1954,7 +1932,7 @@ test("Fim da atividade · abandono da retomada do AdsPower expira e não segura 
   assert.equal((await listAgentAlerts(id)).unread, 1);
 });
 
-test("Fim da atividade · abrir e reabrir Scripts sem execução não arma outro aviso", async t => {
+test("Fim da atividade · abrir e reabrir o perfil sem execução não arma outro aviso", async t => {
   const { id, ad, prepare, claim, run, call } = await adsAtRun(t);
   const { sent } = await pushDevices(t, id);
   const { checkIdleAgents, listAgentAlerts } = notices();
@@ -1964,13 +1942,12 @@ test("Fim da atividade · abrir e reabrir Scripts sem execução não arma outro
   for (const code of ["busy", "editor", "editor", "editor", "editor", "authorization", "identity"]) {
     await ad.read();
     const grant = await prepare();
-    if (code !== "busy") await claim(grant);
     await run.connectorFailed(id, { ...grant, code });
     await checkIdleAgents(later(120_000));
     assert.equal(sent.length, 1);
     assert.equal((await listAgentAlerts(id)).unread, 1);
   }
-  const { runToken } = await call("start", await claim(await prepare()));
+  const { runToken } = await claim(await prepare());
   await checkIdleAgents(later());
   assert.equal(sent.length, 1);
   await call("finish", {
@@ -1989,14 +1966,103 @@ test("Fim da atividade · validação rejeitada antes do início não avisa, fal
   const { checkIdleAgents } = notices();
   await checkIdleAgents(later());
   assert.equal(sent.length, 1);
-  const session = await claim(await prepare());
+  const session = await prepare();
   api.page.mock.mockImplementationOnce(async () => ({ page: { link: "" } }));
-  await assert.rejects(call("start", session));
+  await assert.rejects(claim(session));
   await checkIdleAgents(later());
   assert.equal(sent.length, 1);
-  const { runToken } = await call("start", await claim(await prepare()));
+  const { runToken } = await claim(await prepare());
   await call("failed", { runToken });
   await checkIdleAgents(later());
   await checkIdleAgents(later());
   assert.equal(sent.length, 2);
+});
+
+test("Botões · nenhuma chamada do editor e nenhuma publicação antes de confirmar a tag da ordem",async t=>{
+  const {ad,call,prepare,tag}=await adsAtRun(t,autoOptions);
+  const grant=await prepare();
+  for(const action of ["claim","start","script"]) await assert.rejects(call(action,grant));
+  const start=await call("buttonsStart",grant);
+  assert.ok(!("script" in start));
+  assert.equal(start.plan.autoActivate,true);
+  assert.equal(start.plan.dailyBudget,30);
+  await assert.rejects(call("buttonsStart",grant));
+  const runToken=start.runToken;
+  const report={...autoReceipt,runToken,status:"ENABLED"};
+  await assert.rejects(call("finish",report));
+  const goals={purchase:"500",pageView:"600",pageViewLabel:"Pv_900",pageViewConversionId:"801",runToken};
+  await assert.rejects(call("buttonsGoals",{...goals,purchase:"600"}));
+  await assert.rejects(call("buttonsGoals",{...goals,pageViewLabel:"<tag>"}));
+  assert.equal(tag.mock.callCount(),0);
+  assert.equal((await call("buttonsGoals",goals)).installed,true);
+  assert.deepEqual(tag.mock.calls[0].arguments[1],{conversionId:"801",label:"Pv_900"});
+  assert.equal(nextStep((await ad.read()).order),"campaign");
+  assert.ok(!JSON.stringify(await ad.read()).includes("Pv_900"));
+  await assert.rejects(call("buttonsGoals",goals));
+  await assert.rejects(call("finish",{...report,pageView:"777"}));
+  await call("finish",report);
+  const saved=await ad.read();
+  assert.equal(saved.status,"done");
+  assert.equal(saved.order.campaign.status,"ENABLED");
+  assert.equal(saved.order.complete.filter(s=>s==="goals").length,1);
+  assert.equal(saved.order.complete.filter(s=>s==="campaign").length,1);
+  assert.equal(saved.order.complete.includes("activate"),true);
+  assert.equal(tag.mock.callCount(),1);
+});
+test("Botões · se o Easefy falhar, nunca libera publicação e deixa o vídeo intacto",async t=>{
+  const {ad,call,prepare,tag,order}=await adsAtRun(t,autoOptions);
+  tag.mock.mockImplementationOnce(async()=>{throw Error("private-value")});
+  const {runToken}=await call("buttonsStart",await prepare());
+  const goals={purchase:"500",pageView:"600",pageViewLabel:"Pv_900",pageViewConversionId:"801",runToken};
+  await assert.rejects(call("buttonsGoals",goals));
+  await assert.rejects(call("finish",{...autoReceipt,runToken,status:"ENABLED"}));
+  const v=await ad.read();
+  assert.match(v.message,/Easefy/);
+  assert.doesNotMatch(JSON.stringify(v),/private-value|Pv_900/);
+  assert.equal(v.order.videoId,order.order.videoId);
+  assert.equal(v.order.executionError,true);
+  assert.equal(v.order.campaign,undefined);
+});
+test("Botões · retomada preserva conversões e rótulo, revalida PageView e limita mensagens",async t=>{
+  const {ad,call,prepare,tag}=await adsAtRun(t,autoOptions);
+  const {runToken}=await call("buttonsStart",await prepare());
+  const goals={purchase:"500",pageView:"600",pageViewLabel:"Pv_900",pageViewConversionId:"801",runToken};
+  await call("buttonsProgress",{runToken,step:"PAGEVIEW"});
+  assert.match((await ad.read()).message,/PageView/);
+  await assert.rejects(call("buttonsProgress",{runToken,step:"<script>"}));
+  await call("buttonsGoals",goals);
+  await call("failed",{runToken,failureCode:"LOGO"});
+  assert.match((await ad.read()).message,/logo/i);
+  const again=await call("buttonsStart",await prepare());
+  assert.equal(again.stage,"campaign");
+  await assert.rejects(call("buttonsGoals",{...goals,runToken:again.runToken,purchase:"123"}));
+  await assert.rejects(call("finish",{...autoReceipt,runToken:again.runToken,status:"ENABLED"}));
+  await call("buttonsGoals",{...goals,runToken:again.runToken});
+  assert.equal(tag.mock.callCount(),2);
+  await call("failed",{runToken:again.runToken,failureCode:"private-value"});
+  assert.doesNotMatch((await ad.read()).message,/private-value/);
+});
+
+test("Botões · campanha pausada após instalar PageView prossegue na mesma aba da ordem", async t => {
+  const { ad, call, prepare, tag } = await adsAtRun(t, autoOptions);
+  const { runToken } = await call("buttonsStart", await prepare());
+  const goals = { purchase:"500", pageView:"600", pageViewLabel:"Pv_900", pageViewConversionId:"801", runToken };
+  await call("buttonsGoals", goals);
+  const { activation } = await call("finish", { ...autoReceipt, runToken, status:"PAUSED" });
+  assert.ok(activation?.runToken);
+  assert.notEqual(activation.runToken, runToken);
+  assert.equal(activation.campaignId, autoReceipt.campaignId);
+  assert.equal((await ad.read()).status, "adsBusy");
+  await assert.rejects(call("finish", { ...autoReceipt, runToken, status:"ENABLED" }));
+  await call("finish", { ...autoReceipt, runToken:activation.runToken, status:"ENABLED" });
+  assert.equal((await ad.read()).status, "done");
+  assert.equal(tag.mock.callCount(), 1);
+});
+test("Botões · a espera da página do Easefy mantém a ordem trabalhando", async t => {
+  const { ad, call, prepare } = await adsAtRun(t, autoOptions);
+  const { runToken } = await call("buttonsStart", await prepare());
+  await call("buttonsProgress", {runToken, step:"SITE"});
+  const view = await ad.read();
+  assert.match(view.message, /Easefy/);
+  assert.equal(view.status, "adsBusy");
 });

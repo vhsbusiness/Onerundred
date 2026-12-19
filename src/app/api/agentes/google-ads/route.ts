@@ -1,7 +1,6 @@
 import { ApiError, json, readBody, withAdmin } from "@/lib/api";
 import {
   adsConfig,
-  adsScript,
   advanceAds,
   createAds,
   getAds,
@@ -97,7 +96,7 @@ export const POST = withAdmin(async (user, req: Request) => {
     )
       throw new ApiError(400, "Use o perfil do AdsPower e um modelo do Easefy. O endereço será sorteado.");
   }
-  if (body.action === "script") return json(await adsScript(user.id, shortText(body.cardId, "ordem"), body));
+  if (body.action === "script") throw new ApiError(410, "Atualize o Onerundred para usar os botões do Google Ads.");
   const view =
     body.action === "create"
       ? await createAds(user.id, body)

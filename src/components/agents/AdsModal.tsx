@@ -144,7 +144,7 @@ function AutomaticNotice() {
       <p className="text-xs leading-relaxed text-ink-2">
         O agente publica a página, configura o DNS e gera um vídeo após a tarefa do canal. A foto usa saldo do Easefy
         (mínimo de US$ 1 disponível). O MP4 custa cerca de US$ 0,70 no Google Cloud. O agente configura as conversões e
-        cria uma campanha comercial pausada, sem propaganda política da União Europeia.
+        usa os botões do Google Ads para criar uma campanha comercial, sem propaganda política da União Europeia.
       </p>
       <ActivationNotice />
     </div>
