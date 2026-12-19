@@ -312,3 +312,44 @@ test("não interage com o login nem com páginas fora dos destinos autorizados",
     assert.equal(c.menu().clicks, 0);
   }
 });
+
+const orderMode = ["--profiles-from-orders"];
+test("um único conector usa apenas o perfil de cada pedido em produção, inclusive na troca de conta", async () => {
+  const c = setup(orderMode, { responses: [
+    { ...active, profile_no: 119 }, { status: "Inactive" }, { ...active, profile_no: "115" }, active,
+  ] });
+  for (const [url, profileNo] of [["/open", "119"], ["/open", "115"], ["/scripts", "115"]]) {
+    const res = await c.send({ url, body: JSON.stringify({ profileNo }) });
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.body, { ...ok, profileNo });
+  }
+  assert.deepEqual(c.calls.map(call => call.url), [
+    API + "active?profile_no=119", API + "active?profile_no=115", API + "start", API + "active?profile_no=115",
+  ]);
+  assert.equal(JSON.parse(c.calls[2].body).profile_no, "115");
+  assert.deepEqual(c.commands.filter(cmd => cmd.method === "Target.createTarget").map(cmd => cmd.params.url),
+    [ADS, ADS, "https://ads.google.com/aw/bulk/scripts/management"]);
+});
+
+test("o modo por ordem não pode ser combinado com desenvolvimento ou lista de perfis", () => {
+  for (const extra of ["--dev", "--profile=119", "--profiles-from-orders", "--profile=*"]) {
+    for (const args of [[...orderMode, extra], [extra, ...orderMode]]) {
+      assert.throws(() => setup(args), { status: 400 });
+    }
+  }
+});
+
+test("o modo por ordem restringe origem, número, destino e conta antes de abrir uma aba", async () => {
+  const c = setup(orderMode, { responses: [{ ...active, profile_no: "119" }] });
+  for (const origin of [DEV, "null", "https://app.onerundred.com.example.org"]) {
+    assert.equal((await c.send({ headers: { origin } })).status, 403);
+  }
+  for (const profileNo of [115, null, ["115"], "115,119", "0", "00115", "115\n", "*", "115&profile_no=119", "1".repeat(17)]) {
+    assert.equal((await c.send({ body: JSON.stringify({ profileNo }) })).status, 400);
+  }
+  assert.equal((await c.send({ url: "/scripts", body: '{"profileNo":"115","url":"https://example.org"}' })).status, 400);
+  assert.equal((await c.send({ url: "/profiles" })).status, 404);
+  assert.equal(c.calls.length, 0);
+  assert.equal((await c.send({ body: '{"profileNo":"115"}' })).status, 502);
+  assert.equal(c.sockets.length, 0);
+});

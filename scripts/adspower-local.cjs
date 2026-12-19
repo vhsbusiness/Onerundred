@@ -1,4 +1,5 @@
 // Node 24, em primeiro plano. Ex.: node scripts/adspower-local.cjs --profile=114 [--profile=115] [--dev]
+// No Mac, --profiles-from-orders usa o número enviado pelo site de produção. Não combine os modos.
 // ADSPOWER_API_KEY é opcional e fica somente no Mac. Ctrl+C encerra o conector.
 /* eslint-disable @typescript-eslint/no-require-imports -- Script CommonJS autônomo do Node 24. */
 const http = require("node:http");
@@ -7,6 +8,7 @@ const { setTimeout: wait } = require("node:timers/promises");
 
 const HOST = "127.0.0.1";
 const PORT = 3218;
+const PRODUCTION = "https://app.onerundred.com";
 const API = "http://127.0.0.1:50325/api/v2/browser-profile/";
 const ADS = "https://ads.google.com/aw/overview";
 const SCRIPTS = "https://ads.google.com/aw/bulk/scripts/management";
@@ -22,15 +24,19 @@ class LocalError extends Error {
 }
 
 function settings(args) {
+  // Opção local exclusiva. Nem o site nem um parâmetro adicional podem ampliar uma lista restrita.
+  if (args.length === 1 && args[0] === "--profiles-from-orders") {
+    return { accepts: validNo, origin: PRODUCTION };
+  }
   const profiles = new Set();
   let dev = false;
   for (const arg of args) {
     if (arg === "--dev" && !dev) dev = true;
     else if (arg.startsWith("--profile=") && validNo(arg.slice(10))) profiles.add(arg.slice(10));
-    else throw new LocalError(400, "Use apenas --profile=N e, para testes locais, --dev.");
+    else throw new LocalError(400, "Use --profile=N com --dev opcional, ou --profiles-from-orders sozinho.");
   }
-  if (!profiles.size) throw new LocalError(400, "Autorize pelo menos um perfil com --profile=N.");
-  return { profiles, origin: dev ? "http://127.0.0.1:3217" : "https://app.onerundred.com" };
+  if (!profiles.size) throw new LocalError(400, "Escolha --profile=N ou --profiles-from-orders.");
+  return { accepts: no => profiles.has(no), origin: dev ? "http://127.0.0.1:3217" : PRODUCTION };
 }
 
 // Só na aba nova. O conector recebe apenas um estado fixo ou o número da conta ativa.
@@ -147,7 +153,7 @@ async function readBody(stream, max, error, invalid = error) {
 }
 
 function createConnector(args, { apiKey, request = fetch, Socket = WebSocket, sleep = wait } = {}) {
-  const { profiles, origin } = settings(args);
+  const { accepts, origin } = settings(args);
   let busy = false;
   let nextCall = 0;
 
@@ -178,7 +184,7 @@ function createConnector(args, { apiKey, request = fetch, Socket = WebSocket, sl
 
   async function openTab(profileNo, destination) {
     if (!validNo(profileNo)) throw new LocalError(400, "Informe o número do perfil como texto.");
-    if (!profiles.has(profileNo)) throw new LocalError(403, "Perfil não autorizado neste conector.");
+    if (!accepts(profileNo)) throw new LocalError(403, "Perfil não autorizado neste conector.");
     if (busy) throw new LocalError(409, "Aguarde a abertura atual terminar.");
     busy = true;
     try {
