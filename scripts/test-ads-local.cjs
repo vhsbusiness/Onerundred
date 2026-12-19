@@ -201,7 +201,7 @@ test("confere o domínio e extrai apenas os dez dígitos do título da aba nova"
   let reads = 0;
   const c = setup(allowed, { evaluate: (expression, id) => {
     const location = new URL(id === 3 ? "https://ads.google.com.example.org" : id === 4 ? "http://ads.google.com" : ADS);
-    return runInNewContext(expression, { location, document: { get title() { reads++; return title; } } });
+    return runInNewContext(expression, { location, document: { querySelectorAll: () => [], get title() { reads++; return title; } } });
   } });
   assert.deepEqual(await c.openAds("114"), ok);
   assert.equal(reads, 1);
@@ -245,4 +245,70 @@ test("evita aberturas simultâneas e nunca repete o comando de abertura", async 
   const attached = setup(allowed, { fail: 2 });
   assert.deepEqual(await attached.openAds("114"), { opened: true, profileNo: "114" });
   assert.equal(attached.commands.length, 2);
+});
+
+// A tela de contas com nome só mostra o ID na opção selecionada do menu.
+function namedProfile({ names = ["Google\n012-345-6789"], url = ADS, pageTitle = "Visão geral - Google - Google Ads",
+                        initial = false, label = "Lista de clientes", delay = 0 } = {}) {
+  let visible = initial, clicks = 0, loading = delay;
+  const visibleElement = { getClientRects: () => [{}] };
+  const button = {
+    ...visibleElement,
+    getAttribute: key => key === "aria-label" ? "Conta do Google" : null,
+    click() { visible = !visible; clicks++; },
+  };
+  const list = {
+    ...visibleElement,
+    getAttribute: key => key === "aria-label" ? label : null,
+    querySelectorAll(selector) {
+      if (selector.includes('[aria-selected="true"]')) {
+        return names.map(innerText => ({ ...visibleElement, innerText }));
+      }
+      return [{ ...visibleElement, innerText: "Outra conta 999-000-1234" }];
+    },
+  };
+  const document = {
+    title: pageTitle,
+    querySelectorAll(selector) {
+      if (selector.includes('[role="listbox"]')) return visible && loading-- <= 0 ? [list] : [];
+      if (selector.includes('[role="button"]')) return [button];
+      return [];
+    },
+  };
+  const c = setup(allowed, { evaluate: expression => runInNewContext(expression, { location: new URL(url), document }) });
+  return { ...c, menu: () => ({ visible, clicks }) };
+}
+
+test("conta nomeada lê só a opção selecionada do menu mesmo com carregamento tardio e fecha o que abriu", async () => {
+  const c = namedProfile({ delay: 2 });
+  assert.deepEqual(await c.openAds("114"), ok);
+  assert.deepEqual(c.menu(), { visible: false, clicks: 2 });
+});
+
+test("Scripts usa o mesmo ID da conta atual e preserva um menu já aberto", async () => {
+  const c = namedProfile({ url: "https://ads.google.com/aw/bulk/scripts/management", label: "Customer list",
+    pageTitle: "Scripts - Google - Google Ads", initial: true });
+  assert.deepEqual((await c.send({url: "/scripts"})).body, ok);
+  assert.deepEqual(c.menu(), { visible: true, clicks: 0 });
+});
+
+test("não infere cliente de números soltos, contas ambíguas, seletores errados ou informação conflitante", async () => {
+  for (const opts of [
+    { names: [] }, { names: ["Teste 0123456789"] }, { names: ["Empresa 111-222-3333 012-345-6789"] },
+    { names: ["Uma 012-345-6789", "Outra 999-000-1234"] }, { label: "Campanhas" },
+    { pageTitle: title, names: ["Outro 111-222-3333"] },
+    { url: ADS + "?ocid=0123456789", names: ["Google"] },
+  ]) {
+    const c = namedProfile({ ...opts, initial: true });
+    assert.deepEqual(await c.openAds("114"), { opened: true, profileNo: "114" });
+    assert.equal(c.menu().visible, true);
+  }
+});
+
+test("não interage com o login nem com páginas fora dos destinos autorizados", async () => {
+  for (const url of ["https://accounts.google.com/", "https://ads.google.com.example.org/aw/overview", "https://ads.google.com/aw/signup"]) {
+    const c = namedProfile({ url });
+    assert.deepEqual(await c.openAds("114"), { opened: true, profileNo: "114" });
+    assert.equal(c.menu().clicks, 0);
+  }
 });

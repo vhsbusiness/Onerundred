@@ -33,12 +33,44 @@ function settings(args) {
   return { profiles, origin: dev ? "http://127.0.0.1:3217" : "https://app.onerundred.com" };
 }
 
-// Executada só no documento da nova aba. A expressão devolve apenas os dígitos.
-const customerOnPage = String.raw`(() => {
-  if (location.origin !== "https://ads.google.com" || location.hostname !== "ads.google.com") return "";
-  const id = document.title.match(/(?:^|\s-\s)(\d{3}-\d{3}-\d{4})\s*-\s*Google Ads\s*$/);
-  return id ? id[1].replace(/-/g, "") : "";
-})()`;
+// Só na aba nova. O conector recebe apenas um estado fixo ou o número da conta ativa.
+function customerOnPage(openedMenu) {
+  if (location.origin !== "https://ads.google.com" || location.hostname !== "ads.google.com" ||
+      !/^\/aw\/(?:overview|bulk\/scripts\/management)\/?$/.test(location.pathname)) return "";
+  const title = document.title;
+  if (!/\s-\sGoogle Ads\s*$/.test(title)) return "";
+  const id = title.match(/(?:^|\s-\s)(\d{3}-\d{3}-\d{4})\s*-\s*Google Ads\s*$/)?.[1];
+  const visible = el => el.getClientRects().length > 0;
+  const label = el => (el.getAttribute("aria-label") || el.getAttribute("title") || "").trim();
+  const all = selector => [...document.querySelectorAll(selector)].filter(visible);
+  const visibleLists = all('[role="listbox"]');
+  const lists = visibleLists.filter(el =>
+    /^(?:Lista de clientes|Customer list|List of customers)$/i.test(label(el)));
+  if (lists.length > 1) return "";
+  if (!lists.length && id && !openedMenu) return id.replace(/-/g, "");
+
+  // Se a conta tem nome, o título pode omitir o ID. Abre somente o menu do avatar.
+  function accountButton() {
+    const buttons = all('button[aria-label], [role="button"], [aria-haspopup][aria-label]').filter(el =>
+      /^(?:Conta do Google|Google Account)(?::|$)/i.test(label(el)));
+    return buttons.length === 1 ? buttons[0] : null;
+  }
+  if (!lists.length) {
+    if (openedMenu || visibleLists.length) return "";
+    const button = accountButton();
+    if (!button || button.getAttribute("aria-expanded") === "true") return "";
+    button.click();
+    return "menu-opened";
+  }
+
+  const selected = [...lists[0].querySelectorAll('[role="option"][aria-selected="true"]')].filter(visible);
+  if (selected.length !== 1) return "";
+  const text = selected[0].innerText.trim();
+  const numbers = text.match(/\b\d{3}-\d{3}-\d{4}\b/g);
+  if (numbers?.length !== 1 || !text.endsWith(numbers[0]) || (id && id !== numbers[0])) return "";
+  if (openedMenu) accountButton()?.click();
+  return numbers[0].replace(/-/g, "");
+}
 
 // Só o endpoint de automação local do perfil solicitado. Não enumera abas nem fecha o navegador.
 function newTab(data, Socket, sleep, destination) {
@@ -49,7 +81,7 @@ function newTab(data, Socket, sleep, destination) {
 
   return new Promise((resolve, reject) => {
     const socket = new Socket(url);
-    let opened = false, done = false, id = 0, sessionId;
+    let opened = false, openedMenu = false, done = false, id = 0, sessionId;
     let timer = setTimeout(() => finish(), 10_000);
     function finish(customerId) {
       if (done) return;
@@ -67,7 +99,7 @@ function newTab(data, Socket, sleep, destination) {
       } catch { finish(); }
     }
     function readNewTab() {
-      send("Runtime.evaluate", { expression: customerOnPage, returnByValue: true, silent: true });
+      send("Runtime.evaluate", { expression: "("+customerOnPage.toString()+")("+openedMenu+")", returnByValue: true, silent: true });
     }
     socket.onclose = socket.onerror = () => finish();
     socket.onopen = () => send("Target.createTarget", { url: destination });
@@ -89,6 +121,7 @@ function newTab(data, Socket, sleep, destination) {
           return readNewTab();
         }
         const value = reply.result?.result?.value;
+        if (value === "menu-opened") openedMenu = true;
         if (!reply.error && !reply.result?.exceptionDetails && typeof value === "string" && /^\d{10}$/.test(value)) {
           return finish(value);
         }
