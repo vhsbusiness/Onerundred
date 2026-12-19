@@ -1,3 +1,4 @@
+import type { Activity } from "./agent-activity";
 import type { BoardListsDTO } from "./types";
 
 export type AgentStatus = "ads" | "adsQueued" | "adsBusy" | "draft" | "queued" | "waiting" | "running" | "review" | "generating" | "attention" | "done" | "error" | "uncertain";
@@ -49,7 +50,7 @@ export type AgentDetail = AgentInfo & {
 export type AgentOverview = {
   boardId: string;
   configured: boolean;
-  tasks: (AgentInfo & { id: string; title: string; priority: number })[];
+  tasks: (AgentInfo & { id: string; title: string; priority: number; activity: Activity; hasColors?: boolean })[];
   events: { id: string; cardId: string; title: string; message: string; at: string }[];
 };
 

@@ -46,6 +46,53 @@ export function cloudConfigured(): boolean {
   return config() !== null;
 }
 
+export class VideoError extends ApiError {
+  outcome: "rejected" | "uncertain";
+  constructor(status: number, message: string, outcome: "rejected" | "uncertain") {
+    super(status, message);
+    this.outcome = outcome;
+  }
+}
+
+// Leia só um erro pequeno. Nunca persista texto, roteiro, token ou identificador do provedor.
+async function rejection(response: Response): Promise<VideoError> {
+  const status = response.status;
+  const code = status === 401 ? 403 : status;
+  const reader = response.body?.getReader();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  try {
+    while (reader) {
+      const part = await reader.read();
+      if (part.done) break;
+      length += part.value.length;
+      if (length > 16_384) break;
+      chunks.push(part.value);
+    }
+  } catch {
+    // O código HTTP continua disponível se o corpo do erro vier incompleto.
+  } finally {
+    await reader?.cancel().catch(() => {});
+  }
+  const detail = Buffer.concat(chunks).toString("utf8");
+  let message = "O Google recusou a solicitação do vídeo. Confira os parâmetros de geração.";
+  if (code === 403) {
+    message = authError;
+    if (/BILLING_DISABLED|billing (?:is )?not enabled/i.test(detail))
+      message = "Ative o faturamento do projeto de vídeo no Google Cloud.";
+    else if (detail.includes("SERVICE_DISABLED"))
+      message = "Ative a API Vertex AI no projeto de vídeo do Google Cloud.";
+    else if (detail.includes("aiplatform.endpoints.predict"))
+      message = "O Google recusou a execução do modelo. Confira a permissão aiplatform.endpoints.predict.";
+    else if (detail.includes("aiplatform.interactions.create"))
+      message = "O Google recusou a solicitação. Confira a permissão aiplatform.interactions.create.";
+    else if (detail.includes("serviceusage.services.use"))
+      message = "O Google recusou o uso do projeto. Confira a permissão serviceusage.services.use.";
+  } else if (code === 429) message = "O Google Cloud atingiu um limite de uso. Confira a cota de vídeo.";
+  else if (code === 404) message = "O modelo de vídeo não está disponível para este projeto no Google Cloud.";
+  return new VideoError(code, message, "rejected");
+}
+
 // Não repetir POSTs. Uma falha ou um timeout na interação pode ocorrer após o débito.
 async function post(url: string, options: RequestInit, timeout: number, limit: number, failure: string): Promise<Fields> {
   try {
@@ -56,6 +103,7 @@ async function post(url: string, options: RequestInit, timeout: number, limit: n
       redirect: "error",
       signal: AbortSignal.timeout(timeout),
     });
+    if (url !== tokenUrl && [400, 401, 403, 404, 422, 429].includes(response.status)) throw await rejection(response);
     if (!response.ok || !response.body || Number(response.headers.get("content-length")) > limit) {
       await response.body?.cancel();
       if ([401, 403].includes(response.status)) throw new ApiError(403, authError);
@@ -157,34 +205,41 @@ function inlineVideo(result: Fields) {
 /** Custo autorizado ao iniciar a ordem automática ou no cartão manual. Não envia ao YouTube. */
 export async function generateVideo(prompt: string): Promise<{ bytes: Uint8Array; mimeType: string }> {
   if (typeof prompt !== "string" || !prompt.trim() || prompt.length > 8000 || prompt.includes("\0"))
-    throw new ApiError(400, "Informe um roteiro de vídeo de até 8.000 caracteres.");
+    throw new VideoError(400, "Informe um roteiro de vídeo de até 8.000 caracteres.", "rejected");
   const cfg = config();
-  if (!cfg) throw new ApiError(503, authError);
-  const token = await accessToken(cfg);
-  const endpoint = "https://aiplatform.googleapis.com/v1beta1/projects/" + cfg.project + "/locations/global/interactions";
-  const result = await post(
-    endpoint,
-    {
-      headers: { Authorization: "Bearer " + token, "Content-Type": "application/json; charset=utf-8" },
-      body: JSON.stringify({
-        model,
-        store: false,
-        input: [{ type: "text", text: prompt.trim().replaceAll("1920x1080", "1280x720") }],
-        response_format: [
-          {
-            type: "video",
-            delivery: "inline",
-            aspect_ratio: prompt.includes("16:9 landscape") ? "16:9" : "9:16",
-            resolution: "720p",
-            duration: "10s",
-          },
-        ],
-        generation_config: { video_config: { task: "text_to_video" } },
-      }),
-    },
-    240_000,
-    maxBase64 + 1024 * 1024,
-    uncertain,
-  );
-  return { bytes: inlineVideo(result), mimeType: "video/mp4" };
+  if (!cfg) throw new VideoError(503, authError, "rejected");
+  const token = await accessToken(cfg).catch((error) => {
+    throw new VideoError(error instanceof ApiError ? error.status : 502, authError, "rejected");
+  });
+  try {
+    const endpoint = "https://aiplatform.googleapis.com/v1beta1/projects/" + cfg.project + "/locations/global/interactions";
+    const result = await post(
+      endpoint,
+      {
+        headers: { Authorization: "Bearer " + token, "Content-Type": "application/json; charset=utf-8" },
+        body: JSON.stringify({
+          model,
+          store: false,
+          input: [{ type: "text", text: prompt.trim().replaceAll("1920x1080", "1280x720") }],
+          response_format: [
+            {
+              type: "video",
+              delivery: "inline",
+              aspect_ratio: prompt.includes("16:9 landscape") ? "16:9" : "9:16",
+              resolution: "720p",
+              duration: "10s",
+            },
+          ],
+          generation_config: { video_config: { task: "text_to_video" } },
+        }),
+      },
+      240_000,
+      maxBase64 + 1024 * 1024,
+      uncertain,
+    );
+    return { bytes: inlineVideo(result), mimeType: "video/mp4" };
+  } catch (error) {
+    if (error instanceof VideoError) throw error;
+    throw new VideoError(502, error instanceof ApiError && error.message === invalid ? invalid : uncertain, "uncertain");
+  }
 }

@@ -1,48 +1,31 @@
 "use client";
 
-import { useEffect, useId, useRef, useSyncExternalStore } from "react";
+import { useEffect, useId, useRef } from "react";
 import { Megaphone, Palette, ShoppingBag, Sparkle } from "lucide-react";
 import { globeRenderer } from "./orbit-globe";
 import "./AgentOrbit.css";
 
-const reduceMotion = "(prefers-reduced-motion: reduce)";
-function listenMotion(callback: () => void) {
-  const query = window.matchMedia(reduceMotion);
-  query.addEventListener("change", callback);
-  return () => query.removeEventListener("change", callback);
-}
+type Props = {
+  working: { offers: boolean; colors: boolean; ads: boolean };
+  onSelect: () => void;
+  onSelectColors: () => void;
+  onSelectAds: () => void;
+};
 
-type Props = { pulse: number; adsPulse: number; status: string; onSelect: () => void; onSelectColors: () => void; onSelectAds: () => void };
-
-function illuminate(beam: SVGGElement, reduced: boolean, count = 1) {
-  return reduced
-    ? beam.animate([{ opacity: 0.95 }, { opacity: 0 }], 700)
-    : beam.animate([
-      { opacity: 0, strokeDashoffset: "0" },
-      { opacity: 1, offset: 0.12 },
-      { opacity: 1, offset: 0.89 },
-      { opacity: 0, strokeDashoffset: "-1px" },
-    ], { duration: Math.max(650, Math.min(1300, 3000 / count)), iterations: count, easing: "ease-in-out" });
-}
-
-export default function AgentOrbit({ pulse, adsPulse, status, onSelect, onSelectColors, onSelectAds }: Props) {
+export default function AgentOrbit({ working, onSelect, onSelectColors, onSelectAds }: Props) {
+  const active = working.offers || working.colors || working.ads;
   const id = useId();
   const scene = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const agent = useRef<HTMLButtonElement>(null);
   const link = useRef<SVGPathElement>(null);
-  const signal = useRef<SVGGElement>(null);
   const colors = useRef<HTMLButtonElement>(null);
   const colorLink = useRef<SVGPathElement>(null);
-  const colorSignal = useRef<SVGGElement>(null);
   const ads = useRef<HTMLButtonElement>(null);
   const adsLink = useRef<SVGPathElement>(null);
-  const adsSignal = useRef<SVGGElement>(null);
   const angle = useRef(-0.73);
   const rotate = useRef<(radians: number) => void>(() => {});
   const moved = useRef(false);
-  const previous = useRef(pulse);
-  const paused = useSyncExternalStore(listenMotion, () => matchMedia(reduceMotion).matches, () => true);
 
   useEffect(() => {
     const root = scene.current!, sphere = canvas.current!;
@@ -54,6 +37,7 @@ export default function AgentOrbit({ pulse, adsPulse, status, onSelect, onSelect
     let rx = 0, ry = 0, radius = 0, width = 0, height = 0;
     let renderGlobe: (angle: number) => void;
     const hover = matchMedia("(hover: hover)");
+    const reduced = matchMedia("(prefers-reduced-motion: reduce)");
     let drag: { id: number; x: number; y: number; start: number; center: boolean } | null = null;
     let frame = 0, last = 0;
     let visible = true;
@@ -102,7 +86,7 @@ export default function AgentOrbit({ pulse, adsPulse, status, onSelect, onSelect
 
     function play() {
       cancelAnimationFrame(frame);
-      if (!paused && visible && !document.hidden) frame = requestAnimationFrame(animate);
+      if (active && !reduced.matches && visible && !document.hidden) frame = requestAnimationFrame(animate);
     }
 
     function start(e: PointerEvent) {
@@ -142,6 +126,7 @@ export default function AgentOrbit({ pulse, adsPulse, status, onSelect, onSelect
     root.addEventListener("pointerdown", start);
     root.addEventListener("pointermove", move);
     root.addEventListener("lostpointercapture", stop);
+    reduced.addEventListener("change", play);
     document.addEventListener("visibilitychange", play);
     return () => {
       cancelAnimationFrame(frame);
@@ -150,23 +135,10 @@ export default function AgentOrbit({ pulse, adsPulse, status, onSelect, onSelect
       root.removeEventListener("pointerdown", start);
       root.removeEventListener("pointermove", move);
       root.removeEventListener("lostpointercapture", stop);
+      reduced.removeEventListener("change", play);
       document.removeEventListener("visibilitychange", play);
     };
-  }, [paused]);
-
-  useEffect(() => {
-    const count = pulse - previous.current;
-    previous.current = pulse;
-    if (count <= 0) return;
-    const animation = illuminate(signal.current!, paused, count);
-    return () => animation.cancel();
-  }, [pulse, paused]);
-
-  useEffect(() => {
-    if (!adsPulse) return;
-    const animation = illuminate(adsSignal.current!, paused);
-    return () => animation.cancel();
-  }, [adsPulse, paused]);
+  }, [active]);
 
   return (
     <div className="agent-orbit-view" role="group" aria-label="Agentes em órbita" onKeyDown={e => {
@@ -174,7 +146,7 @@ export default function AgentOrbit({ pulse, adsPulse, status, onSelect, onSelect
       e.preventDefault();
       rotate.current(e.key === "ArrowLeft" ? -Math.PI / 8 : Math.PI / 8);
     }}>
-      <div className="agent-orbit-scene" ref={scene}>
+      <div className="agent-orbit-scene" ref={scene} data-working={active}>
         <svg className="agent-orbit-sky" width="100%" height="100%" aria-hidden="true">
           <defs>
             <linearGradient id={id + "-ring"} x1="0%" x2="100%" y1="30%" y2="65%">
@@ -193,16 +165,18 @@ export default function AgentOrbit({ pulse, adsPulse, status, onSelect, onSelect
             <ellipse style={{ rx: "calc(var(--rx) * .78)", ry: "calc(var(--ry) * .78)" }} opacity=".23" />
           </g>
           {[
-            { href: "#" + id + "-link", beam: signal, tone: "var(--orbit-ice)" },
-            { href: "#" + id + "-colors", beam: colorSignal, tone: "var(--orbit-pink)" },
-            { href: "#" + id + "-ads", beam: adsSignal, tone: "var(--orbit-ice)" },
-          ].map(({ href, beam, tone }) => (
-            <g key={href} color={tone} stroke="currentColor">
-              <use href={href} strokeWidth="1" opacity=".42" />
-              <g ref={beam} className="agent-orbit-signal" strokeLinecap="round" opacity="0">
-                <use href={href} strokeWidth="2.5" strokeDasharray={paused ? undefined : "0.2 1"} />
-                {!paused && <use href={href} stroke="var(--orbit-light)" strokeWidth="7" strokeDasharray="0.001 1" />}
-              </g>
+            { href: "#" + id + "-link", lit: working.offers, tone: "var(--orbit-sun)" },
+            { href: "#" + id + "-colors", lit: working.colors, tone: "var(--orbit-pink)" },
+            { href: "#" + id + "-ads", lit: working.ads, tone: "var(--orbit-ice)" },
+          ].map(({ href, lit, tone }) => (
+            <g key={href} color={lit ? tone : "var(--color-ink-3)"} stroke="currentColor" strokeLinecap="round">
+              <use href={href} strokeWidth={lit ? 1.6 : 1} opacity={lit ? 0.8 : 0.42} />
+              {lit && (
+                <g className="agent-orbit-signal">
+                  <use href={href} strokeWidth="3" strokeDasharray="0.1 1" />
+                  <use href={href} stroke="var(--orbit-light)" strokeWidth="7" strokeDasharray="0.001 1" />
+                </g>
+              )}
             </g>
           ))}
         </svg>
@@ -213,32 +187,19 @@ export default function AgentOrbit({ pulse, adsPulse, status, onSelect, onSelect
             IA
           </div>
         </div>
-        <button type="button" ref={agent} className="agent-orbit-agent" title={status} aria-label={`Operador de ofertas, ${status}`}
-          aria-keyshortcuts="ArrowLeft ArrowRight" aria-haspopup="dialog"
-          onClick={e => { if (!e.detail || !moved.current) onSelect(); }}>
-          <ShoppingBag aria-hidden="true" size="51%" strokeWidth={1.7} />
-          <span>Operador de ofertas</span>
-        </button>
-        <button type="button" ref={colors} className="agent-orbit-agent agent-orbit-colors"
-          aria-keyshortcuts="ArrowLeft ArrowRight" aria-haspopup="dialog"
-          onClick={e => {
-            if (e.detail && moved.current) return;
-            illuminate(colorSignal.current!, paused);
-            onSelectColors();
-          }}>
-          <Palette aria-hidden="true" size="56%" strokeWidth={1.7} />
-          <span>Subagente de cores</span>
-        </button>
-        <button type="button" ref={ads} className="agent-orbit-agent agent-orbit-ads"
-          aria-keyshortcuts="ArrowLeft ArrowRight" aria-haspopup="dialog"
-          onClick={e => {
-            if (e.detail && moved.current) return;
-            illuminate(adsSignal.current!, paused);
-            onSelectAds();
-          }}>
-          <Megaphone aria-hidden="true" size="51%" strokeWidth={1.7} />
-          <span>Google Ads</span>
-        </button>
+        {[
+          { name: "Operador de ofertas", ref: agent, icon: ShoppingBag, lit: working.offers, select: onSelect, extra: "" },
+          { name: "Subagente de cores", ref: colors, icon: Palette, lit: working.colors, select: onSelectColors, extra: " agent-orbit-colors" },
+          { name: "Google Ads", ref: ads, icon: Megaphone, lit: working.ads, select: onSelectAds, extra: " agent-orbit-ads" },
+        ].map(({ name, ref, icon: Icon, lit, select, extra }) => (
+          <button key={name} type="button" ref={ref} className={"agent-orbit-agent" + extra} data-working={lit}
+            title={lit ? "Trabalhando" : "Em espera"} aria-label={name + (lit ? ", Trabalhando" : ", Em espera")}
+            aria-keyshortcuts="ArrowLeft ArrowRight" aria-haspopup="dialog"
+            onClick={e => { if (!e.detail || !moved.current) select(); }}>
+            <Icon aria-hidden="true" size={Icon === Palette ? "56%" : "51%"} strokeWidth={1.7} />
+            <span>{name}</span>
+          </button>
+        ))}
       </div>
     </div>
   );

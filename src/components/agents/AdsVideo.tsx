@@ -12,6 +12,12 @@ type Props = {
 };
 
 type Material = "profileLogo" | "profileVideo" | "downloadVideo";
+const progressText = {
+  profileLogo: "Baixando o logo…",
+  profileVideo: "Gerando o vídeo de 10 segundos…",
+  downloadVideo: "Baixando o MP4…",
+  video: "Salvando o link…",
+};
 const mime = { profileLogo: "image/png", profileVideo: "video/mp4", downloadVideo: "video/mp4" };
 
 function videoLink(value: string) {
@@ -116,7 +122,7 @@ export function ProfileVideo({ view, cloudReady, onUpdated, onBusy }: Props) {
   const [uncertain, setUncertain] = useState(false);
   const [link, setLink] = useState(o.videoId ? "https://youtu.be/" + o.videoId : "");
   const [checked, setChecked] = useState(false);
-  const [progress, setProgress] = useState("");
+  const [pending, setPending] = useState<Material | "video">();
   const [error, setError] = useState("");
   const lock = useRef(false);
   const mounted = useRef(true);
@@ -127,19 +133,28 @@ export function ProfileVideo({ view, cloudReady, onUpdated, onBusy }: Props) {
     };
   }, []);
 
-  const disabled = !!progress || view.status !== "ads" || !o.profileNo || !o.customerId || !o.page?.link;
-  const retry = !!o.uploadPending || uncertain;
+  const disabled = !!pending || view.status !== "ads" || !o.profileNo || !o.customerId || !o.page?.link;
+  const ready = !!mp4 || !!o.mp4Ready;
+  const queued = view.status === "adsQueued";
+  const generating = view.status === "adsBusy" || pending === "profileVideo";
+  // Ordens anteriores guardam apenas a tentativa, sem o resultado da geração.
+  const failure = uncertain ? "uncertain" : o.videoFailure ?? (o.uploadPending ? "uncertain" : undefined);
+  const retry = !!failure;
+  let videoAction = retry ? "Tentar novamente" : "Gerar e baixar MP4";
+  if (queued) videoAction = "Vídeo na fila…";
+  if (generating) videoAction = "Gerando MP4…";
+  if (ready) videoAction = mp4 ? "Baixar MP4 novamente" : "Baixar MP4";
   const valid = videoLink(link.trim());
 
   async function run(action: Material | "video", videoUrl = link.trim()) {
     if (lock.current || disabled) return;
-    const generating = action === "profileVideo";
+    const requestVideo = action === "profileVideo";
     const fileName = "perfil-" + o.profileNo + (action === "profileLogo" ? "-logo.png" : "-video.mp4");
     if (action === "downloadVideo" && mp4) {
       download(mp4, fileName);
       return;
     }
-    if (generating && (!cloudReady || !o.page?.prompt || o.videoId || o.mp4Ready)) return;
+    if (requestVideo && (!cloudReady || !o.page?.prompt || o.videoId || ready)) return;
     if (action === "video" && (!videoLink(videoUrl) || (!o.automatic && !checked))) return;
 
     lock.current = true;
@@ -154,59 +169,57 @@ export function ProfileVideo({ view, cloudReady, onUpdated, onBusy }: Props) {
     };
     let requested = false;
     try {
-      if (generating) {
+      if (requestVideo) {
         const ok = await askConfirm({
-          title: retry ? "Gerar outro vídeo?" : "Autorizar a geração do vídeo?",
+          title: retry ? "Tentar gerar o vídeo novamente?" : "Autorizar a geração do vídeo?",
           message:
-            (retry
-              ? "Uma geração anterior pode ter sido cobrada. Confira os downloads e o consumo antes de autorizar nova cobrança.\n\n"
+            (failure === "uncertain"
+              ? "A tentativa anterior pode ter sido cobrada. Confira o consumo no Google Cloud antes de continuar.\n\n"
               : "") +
             "O Google Cloud vai gerar 10 segundos em 720p por cerca de US$ 0,70, fora dos créditos do Flow. A geração pode ser cobrada mesmo se o download falhar.",
-          confirmLabel: retry ? "Conferi e autorizo nova geração" : "Autorizar e gerar",
+          confirmLabel: failure === "uncertain" ? "Conferi e autorizo nova geração" : "Autorizar e gerar",
           accent: true,
         });
         if (!ok || !mounted.current) return;
       }
+      setPending(action);
       if (action === "video") {
-        setProgress("Salvando o link…");
         const next = await http.post<AdsView>(ADS_ENDPOINT, { ...binding, action, manual: true, videoId: videoUrl });
         if (mounted.current) onUpdated(next);
         return;
       }
-      setProgress(
-        generating
-          ? "Gerando o vídeo de 10 segundos…"
-          : action === "downloadVideo"
-            ? "Baixando o MP4…"
-            : "Baixando o logo…",
-      );
-      requested = generating;
+      requested = requestVideo;
       const { blob, version } = await getMaterial(action, {
         ...binding,
-        ...(generating && { confirmCost: true, retryChecked: retry }),
+        ...(requestVideo && { confirmCost: true, retryChecked: retry }),
       });
       if (!mounted.current) return;
-      if (generating || action === "downloadVideo") {
+      if (requestVideo || action === "downloadVideo") {
         setMp4(blob);
+        setUncertain(false);
         if (version)
           onUpdated({
             ...view,
             version,
-            order: { ...o, uploadPending: false, mp4Ready: true },
+            order: { ...o, uploadPending: false, videoFailure: undefined, mp4Ready: true },
             message: "Publique o vídeo e salve o link.",
           });
       }
       download(blob, fileName);
-      if (generating && !version) throw new Error("O vídeo foi gerado, mas a versão da ordem não foi recebida.");
+      if (requestVideo && !version) throw new Error("O vídeo foi gerado. Atualize o cartão para conferir a ordem.");
     } catch (err) {
-      if (requested) setUncertain(true);
       setError(err instanceof Error ? err.message : "Não foi possível concluir a ação.");
       if ((requested || action === "video") && mounted.current) {
         const latest = await http.get<AdsView>(ADS_ENDPOINT + "?cardId=" + encodeURIComponent(o.id)).catch(() => null);
-        if (latest && mounted.current) onUpdated(latest);
+        if (!mounted.current) return;
+        if (requested) setUncertain(!latest || latest.version === view.version);
+        if (latest) {
+          if (requested && latest.order.mp4Ready) setError("");
+          onUpdated(latest);
+        }
       }
     } finally {
-      setProgress("");
+      setPending(undefined);
       lock.current = false;
       onBusy(false);
     }
@@ -230,25 +243,17 @@ export function ProfileVideo({ view, cloudReady, onUpdated, onBusy }: Props) {
           <button
             type="button"
             className="btn min-h-11"
-            disabled={disabled || (!o.mp4Ready && !mp4 && (!cloudReady || !o.page?.prompt))}
-            onClick={() => void run(o.mp4Ready || mp4 ? "downloadVideo" : "profileVideo")}
+            disabled={disabled || (!ready && (!cloudReady || !o.page?.prompt))}
+            onClick={() => void run(ready ? "downloadVideo" : "profileVideo")}
           >
-            {o.mp4Ready || mp4 ? <Download size={15} aria-hidden /> : <Video size={15} aria-hidden />}
-            {disabled && !progress && !o.mp4Ready
-              ? "Preparando MP4…"
-              : mp4
-                ? "Baixar MP4 novamente"
-                : o.mp4Ready
-                  ? "Baixar MP4"
-                  : retry
-                    ? "Gerar outro MP4"
-                    : "Gerar e baixar MP4"}
+            {ready ? <Download size={15} aria-hidden /> : <Video size={15} aria-hidden />}
+            {videoAction}
           </button>
         )}
       </div>
       {!o.videoId && (
         <p className="text-xs text-ink-2">
-          {mp4 || o.mp4Ready
+          {ready
             ? "O MP4 está salvo nesta ordem. Você pode baixar novamente sem nova cobrança."
             : !cloudReady
               ? "Conecte o Google Cloud para gerar o vídeo. Se já publicou, cole o link abaixo."
@@ -257,21 +262,28 @@ export function ProfileVideo({ view, cloudReady, onUpdated, onBusy }: Props) {
                 : "Google Cloud · 10 segundos em 720p · cerca de US$ 0,70 por geração."}
         </p>
       )}
-      {retry && !mp4 && !o.videoId && !o.mp4Ready && view.status === "ads" && (
-        <p className="text-xs text-orange">Confira seus downloads. Gerar outro vídeo pode ter novo custo.</p>
+      {retry && !ready && !o.videoId && !generating && view.status === "ads" && (
+        <p role="status" className="text-sm text-orange">
+          {failure === "rejected"
+            ? "A solicitação foi recusada. Nenhum MP4 foi salvo nesta ordem."
+            : "Nenhum MP4 foi salvo nesta ordem. A tentativa pode ter sido cobrada. Confira o consumo no Google Cloud antes de tentar novamente."}
+        </p>
       )}
       <CopyText label="Título do vídeo" value={o.videoTitle} />
       <CopyText label="Descrição" value={[o.description, o.page?.link].filter(Boolean).join("\n")} />
       <div className="grid gap-3 border-t border-line pt-3">
         <p className="text-sm text-ink-2">
-          Publique o vídeo no YouTube Studio pelo perfil {o.profileNo} do AdsPower e cole o link aqui.
+          {ready
+            ? "Publique o vídeo no YouTube Studio pelo perfil " + o.profileNo + " do AdsPower e cole o link aqui."
+            : "Se já tem um vídeo no canal do perfil " + o.profileNo + ", cole o link abaixo."}
           {o.automatic &&
-            " Use o canal da conta e um vídeo público ou não listado de 10 segundos. Ao colar o link, o agente avança."}
+            " O vídeo deve ter 10 segundos e estar público ou não listado. Ao colar o link, o agente avança."}
         </p>
         <label>
           Link do vídeo no YouTube
           <input
             type="url"
+            disabled={disabled}
             className="input"
             autoComplete="off"
             maxLength={256}
@@ -307,7 +319,7 @@ export function ProfileVideo({ view, cloudReady, onUpdated, onBusy }: Props) {
           </p>
         )}
         <p role="status" className="text-sm text-ink-2 empty:hidden">
-          {progress}
+          {pending && progressText[pending]}
         </p>
         <button
           type="button"

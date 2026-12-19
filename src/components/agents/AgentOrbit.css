@@ -33,7 +33,20 @@
   ry: var(--ry);
 }
 .agent-orbit-signal {
-  filter: drop-shadow(0 0 3px currentColor) drop-shadow(0 0 9px var(--orbit-blue));
+  filter: drop-shadow(0 0 3px currentColor) drop-shadow(0 0 9px currentColor);
+  stroke-dashoffset: -.45;
+}
+/* O comprimento normalizado permite que a luz siga o traçado durante o giro. */
+@media (prefers-reduced-motion: no-preference) {
+  .agent-orbit-signal {
+    animation: agent-orbit-flow 1.65s linear infinite;
+  }
+  @keyframes agent-orbit-flow {
+    from { stroke-dashoffset: 0; opacity: 0; }
+    16%, 72% { opacity: 1; }
+    45% { opacity: .65; }
+    to { stroke-dashoffset: -1; opacity: 0; }
+  }
 }
 .agent-orbit-halo, .agent-orbit-agent {
   position: absolute;
@@ -138,6 +151,45 @@
 }
 .agent-orbit-agent:hover, .agent-orbit-agent:focus-visible {
   background: color-mix(in srgb, var(--node-glow) 31%, var(--orbit-night));
+}
+/* Em espera, o desenho e as áreas de interação continuam visíveis, sem iluminação. */
+.agent-orbit-scene[data-working="false"] .agent-orbit-rings {
+  stroke: var(--color-ink-3);
+}
+.agent-orbit-scene[data-working="false"] .agent-orbit-halo,
+.agent-orbit-agent[data-working="false"] {
+  box-shadow: none;
+  filter: grayscale(1);
+}
+.agent-orbit-scene[data-working="false"] .agent-orbit-core {
+  background: radial-gradient(circle at 38% 32%, var(--color-surface-3), var(--color-bg) 80%);
+  color: var(--color-ink);
+  border: 1px solid var(--color-line-3);
+  text-shadow: none;
+  box-shadow: none;
+}
+.agent-orbit-scene[data-working="false"] .agent-orbit-core canvas {
+  mix-blend-mode: normal;
+  opacity: .48;
+}
+.agent-orbit-scene[data-working="false"] .agent-orbit-core svg,
+.agent-orbit-agent[data-working="false"] svg {
+  filter: none;
+}
+.agent-orbit-agent[data-working="false"] {
+  background: var(--color-surface-2);
+  border-color: var(--color-ink-3);
+  color: var(--color-ink-2);
+}
+.agent-orbit-agent[data-working="false"] circle {
+  color: inherit;
+}
+.agent-orbit-agent[data-working="false"] span {
+  text-shadow: none;
+}
+.agent-orbit-agent[data-working="false"]:is(:hover, :focus-visible) {
+  color: var(--color-ink);
+  border-color: currentColor;
 }
 .agent-orbit-view button:focus-visible {
   outline: 2px solid var(--color-ink);

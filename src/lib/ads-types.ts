@@ -28,6 +28,7 @@ export type AdsOrder = {
   automatic?: boolean;
   commercial?: boolean;
   mp4Ready?: boolean;
+  videoFailure?: "rejected" | "uncertain";
   profileNo?: string;
   product: string;
   country: string;

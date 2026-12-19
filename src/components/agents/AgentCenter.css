@@ -17,8 +17,11 @@
     radial-gradient(ellipse 40% 46% at 62% 57%, color-mix(in srgb, var(--orbit-blue) 24%, transparent), transparent 76%),
     radial-gradient(ellipse 29% 27% at 76% 65%, color-mix(in srgb, var(--orbit-ice) 13%, transparent), transparent 78%);
 }
+.agent-center-center[data-working="false"]::before {
+  opacity: 0;
+}
 @media (prefers-reduced-motion: no-preference) {
-  .agent-center-center::before {
+  .agent-center-center[data-working="true"]::before {
     animation: agent-ambient-in 1200ms cubic-bezier(.2,.65,.25,1);
   }
   @keyframes agent-ambient-in {
@@ -80,6 +83,20 @@
   padding: 12px 4px;
   overflow-wrap: anywhere;
 }
+.agent-task-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 14px;
+}
+@media (max-width: 500px) {
+  .agent-task-row {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 8px;
+  }
+}
 .agent-center-row:hover {
   color: var(--color-blue);
 }
@@ -137,7 +154,7 @@
   border-radius: 24px;
   padding: 0 4px;
 }
-.agent-center-query svg {
+.agent-center-center[data-working="true"] .agent-center-query svg {
   color: var(--color-blue);
 }
 .agent-center-query:hover {

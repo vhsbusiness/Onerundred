@@ -11,7 +11,7 @@ const blocked =
 
 // A publicação e a vinculação do cartão pessoal são gravadas na mesma transação.
 // A chave (jobId, position) só admite um vínculo por ordem, inclusive após uma nova consulta.
-export async function channelTask(tx: Tx, userId: string, o: AdsOrder): Promise<string | undefined> {
+export async function channelTask(tx: Tx, userId: string, o: AdsOrder): Promise<{ message?: string; newTaskId?: string }> {
   const board = personalBoard(userId);
   const step = await tx.agentStep.findUnique({ where: { jobId_position: { jobId: o.id, position: 0 } } });
   if (step?.cardId) {
@@ -21,14 +21,14 @@ export async function channelTask(tx: Tx, userId: string, o: AdsOrder): Promise<
     });
     if (!task || (!task.completedAt && task.archivedAt)) {
       o.channelBlocked = true;
-      return blocked;
+      return { message: blocked };
     }
     delete o.channelBlocked;
-    if (!task.completedAt) return "Aguardando você concluir a tarefa de criação do canal do YouTube.";
+    if (!task.completedAt) return { message: "Aguardando você concluir a tarefa de criação do canal do YouTube." };
     await tx.agentStep.update({ where: { id: step.id }, data: { done: true } });
-    return;
+    return {};
   }
-  if (step || o.channelTask || !o.profileNo || !/^\d{10}$/.test(o.customerId) || !o.page?.link) return blocked;
+  if (step || o.channelTask || !o.profileNo || !/^\d{10}$/.test(o.customerId) || !o.page?.link) return { message: blocked };
 
   const lists = await tx.list.findMany({
     where: { board, priority: 1, kind: { in: ["today", "normal"] } },
@@ -37,7 +37,9 @@ export async function channelTask(tx: Tx, userId: string, o: AdsOrder): Promise<
   const today = lists.filter((l) => l.kind === "today");
   const list = today.length === 1 ? today[0] : lists.length === 1 ? lists[0] : null;
   if (!list)
-    return lists.length > 1 ? "Há várias listas prioritárias. Marque uma delas como Hoje e tente novamente." : missing;
+    return {
+      message: lists.length > 1 ? "Há várias listas prioritárias. Marque uma delas como Hoje e tente novamente." : missing,
+    };
 
   const account = o.customerId.replace(/^(\d{3})(\d{3})(\d{4})$/, "$1-$2-$3");
   const title = "Criar canal do YouTube · Perfil AdsPower " + o.profileNo + " · Google Ads " + account;
@@ -64,5 +66,8 @@ export async function channelTask(tx: Tx, userId: string, o: AdsOrder): Promise<
     data: { jobId: o.id, position: 0, title, boardId: list.boardId, listId: list.id, cardId: card.id },
   });
   o.channelTask = { boardId: list.boardId, cardId: card.id, boardName: list.board.name, listName: list.name };
-  return "Aguardando a criação do canal em " + list.board.name + " → " + list.name + ".";
+  return {
+    message: "Aguardando a criação do canal em " + list.board.name + " → " + list.name + ".",
+    newTaskId: card.id,
+  };
 }

@@ -4,9 +4,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowUpRight, Copy } from "lucide-react";
 import { notify } from "@/components/ui/ConfirmProvider";
 import { ADS_ENDPOINT, dailyBudget, type AdsView } from "@/lib/ads-types";
+import { trackRequest } from "./agent-requests";
 import { http } from "@/lib/client";
 
-export async function openProfile(profileNo: string, expected: string, scripts = false, signal?: AbortSignal) {
+export function openProfile(profileNo: string, expected: string, scripts = false, signal?: AbortSignal) {
+  return trackRequest({ agent: "ads" }, () => checkProfile(profileNo, expected, scripts, signal));
+}
+
+async function checkProfile(profileNo: string, expected: string, scripts: boolean, signal?: AbortSignal) {
   let response: Response;
   try {
     response = await fetch("http://127.0.0.1:3218/" + (scripts ? "scripts" : "open"), {

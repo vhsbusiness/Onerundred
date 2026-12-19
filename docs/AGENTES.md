@@ -77,3 +77,13 @@ Use variáveis protegidas no servidor para o Easefy, a GoDaddy e a geração de 
 5. Revise o país, as metas padrão, a URL, o vídeo e a declaração de conteúdo comercial. Colar um comprovante do script válido e correspondente à ordem já registra o resultado. Após informar as conferências e a declaração comercial, o agente prepara o script seguinte. A campanha Demand Gen para YouTube é criada pausada com orçamento médio de R$ 30 por dia. Se o mínimo permitido exceder o valor, a operação para. O cartão guarda o link e só é concluído após confirmação da campanha pausada. Ativação manual no Google Ads. O agente não produz visitas ou conversões artificiais.
 
 Páginas, DNS e geração de vídeo usam o servidor. O acesso ao Google Ads, a criação do canal e o envio do vídeo usam o Mac com o perfil escolhido. Para testar sem custos, execute `npm run test:agents` com o cliente SQLite. O teste simula as integrações, a tarefa do canal e a retomada da ordem.
+
+### Atividade dos agentes e notificações
+
+A órbita fica em repouso nas pausas para ação humana, filas, erros e etapas concluídas. Enquanto houver execução, só os agentes trabalhando recebem o pulso da IA. Clique no agente para ver o estado e a etapa de cada tarefa. Com a página visível, a consulta ocorre a cada 2,5 segundos. A conferência local de perfil e a análise de cores aparecem na aba de origem enquanto o pedido estiver em andamento. Com a opção de reduzir movimento ligada no dispositivo, o sinal de atividade fica fixo.
+
+Ao criar uma etapa pessoal de oferta ou uma tarefa para abrir o canal do YouTube, o agente avisa os dispositivos inscritos do dono da tarefa com notificações ativadas em **Perfil → Notificações**. O aviso abre o cartão e omite a conta e a descrição da tarefa. Consultar o cartão não dispara outro aviso.
+
+### Falhas de vídeo
+
+O papel do serviço de vídeo precisa de `aiplatform.interactions.create` para solicitar a interação e de `aiplatform.endpoints.predict` para executar o modelo no projeto. A geração pede um único MP4 direto na resposta, sem guardar a interação na API do Google. O arquivo só aparece para download após o servidor salvar o vídeo na ordem. Em caso de recusa, o cartão e o histórico mostram uma orientação sem expor a resposta privada. Se o resultado for incerto, confira o consumo antes de tentar de novo. A fila não repete a geração automaticamente. O botão **Baixar MP4** lê o arquivo privado já salvo.

@@ -14,14 +14,15 @@ import {
   type AdsConfig,
   type AdsView,
 } from "@/lib/ads-types";
-import { AGENT_LABEL, type AgentOverview } from "@/lib/agent-types";
+import type { AgentOverview } from "@/lib/agent-types";
+import { AgentSummary, TaskProgress } from "./AgentProgress";
 import "./AdsModal.css";
 import { DomainsPanel } from "./AdsDomains";
 import { ProfileVideo, downloadProfileLogo } from "./AdsVideo";
 import { Globe2, Download } from "lucide-react";
 import { openProfile, ProfileAction } from "./AdsProfile";
 
-type Props = { initialId?: string; campaigns?: AgentOverview["tasks"]; onClose: () => void; onChanged: () => void };
+type Props = { initialId?: string; campaigns?: AgentOverview["tasks"]; offline?: boolean; onClose: () => void; onChanged: () => void };
 const titles = {
   account: "Validar conta",
   page: "Criar página no Easefy",
@@ -195,7 +196,7 @@ function Brief({ config: c, manage, busy }: { config: AdsConfig; manage: () => v
   );
 }
 
-export function AdsModal({ initialId, campaigns = [], onClose, onChanged }: Props) {
+export function AdsModal({ initialId, campaigns = [], offline, onClose, onChanged }: Props) {
   const [domainsOpen, setDomainsOpen] = useState(false);
   const [id, setId] = useState(initialId ?? "");
   const [list, setList] = useState(!initialId && !!campaigns.length);
@@ -473,6 +474,9 @@ export function AdsModal({ initialId, campaigns = [], onClose, onChanged }: Prop
         />
       )}
       <div hidden={domainsOpen}>
+        {(list || (offline !== undefined && !busy && !id && !campaigns.length)) && (
+          <div className="mb-3"><AgentSummary tasks={campaigns} offline={offline} /></div>
+        )}
         {list ? (
           <div className="space-y-3">
             <div className="flex items-center flex-wrap justify-between gap-2">
@@ -486,11 +490,7 @@ export function AdsModal({ initialId, campaigns = [], onClose, onChanged }: Prop
             </div>
             {campaigns.map((t) => (
               <button key={t.id} className="ads-summary" onClick={() => openCard(t.id)}>
-                <span className="min-w-0">
-                  <strong>{t.title}</strong>
-                  <small className="block text-ink-2">{t.message}</small>
-                </span>
-                <span className="pill">{AGENT_LABEL[t.status]}</span>
+                <TaskProgress task={t} offline={offline} />
               </button>
             ))}
           </div>

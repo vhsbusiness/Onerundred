@@ -1,3 +1,4 @@
+import { notifyAgentTask } from "./agent-task-notification";
 import { agentOwner } from "./agent-board";
 import { attachDraft, changeJob, personalBoard, reviewOffer } from "./agent-jobs";
 import { refreshOffers } from "./agent-generation";
@@ -67,7 +68,7 @@ async function advance(userId: string, cardId: string) {
       });
       await tx.agentStep.update({ where: { id: step.id }, data: { cardId: task.id } });
       await changeJob(tx, cardId, "waiting", "Aguardando sua etapa · " + step.title);
-      return;
+      return { stepTaskId: task.id };
     }
 
     const offer: AuthorizedOffer = JSON.parse(job.options);
@@ -99,6 +100,7 @@ async function advance(userId: string, cardId: string) {
 async function processTask(userId: string, cardId: string) {
   const request = await advance(userId, cardId);
   if (!request) return;
+  if (request.stepTaskId !== undefined) return notifyAgentTask(userId, request.stepTaskId, "offer");
   // No open DB transaction during a potentially paid, non-idempotent request.
   try {
     const result = await prepareOffer(request);

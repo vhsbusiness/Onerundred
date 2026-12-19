@@ -1,6 +1,7 @@
 import { agentBoardId, agentOwner } from "./agent-board";
 import { easefyConfigured } from "./agent-offer";
 import type { AgentOverview, AgentStatus } from "./agent-types";
+import { activityFor } from "./agent-activity";
 import { prisma } from "./db";
 
 export async function agentOverview(userId: string): Promise<AgentOverview> {
@@ -14,7 +15,7 @@ export async function agentOverview(userId: string): Promise<AgentOverview> {
         id: true,
         title: true,
         list: { select: { priority: true } },
-        agent: { select: { status: true, message: true, url: true } },
+        agent: { select: { status: true, message: true, url: true, options: true } },
       },
     }),
     prisma.agentEvent.findMany({
@@ -40,6 +41,7 @@ export async function agentOverview(userId: string): Promise<AgentOverview> {
       status: (agent?.status ?? "draft") as AgentStatus,
       message: agent?.message ?? "Aguardando envio",
       url: agent?.url ?? null,
+      ...activityFor(id, (agent?.status ?? "draft") as AgentStatus, agent?.options ?? ""),
     })),
     events: events.map((e) => ({
       id: e.id,

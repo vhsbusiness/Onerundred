@@ -163,3 +163,33 @@ test("não repete geração nem expõe mensagens privadas quando o resultado é 
     assert.equal(calls.length - start, 2);
   }
 });
+
+test("uma recusa identifica o acesso ou a cota sem expor o corpo da resposta nem reenviar o pedido", async () => {
+  for (const [status, detail, reason, match] of [
+    [403, "aiplatform.endpoints.predict", "IAM_PERMISSION_DENIED", /aiplatform\.endpoints\.predict/],
+    [403, "aiplatform.interactions.create", "IAM_PERMISSION_DENIED", /aiplatform\.interactions\.create/],
+    [403, "", "BILLING_DISABLED", /faturamento/i],
+    [403, "", "SERVICE_DISABLED", /ativar|ative|ativação/i],
+    [400, "", "INVALID_ARGUMENT", /parâmetros|formato/i],
+    [429, "", "RESOURCE_EXHAUSTED", /limite|cota/i],
+  ]) {
+    const before = calls.length;
+    results.push(oauth, Response.json({ error: { message: "não exiba este segredo " + detail,
+      details: [{ reason, metadata: { permission: detail } }] } }, { status }));
+    await assert.rejects(generateVideo("Teste"), err => {
+      assert.equal(err.outcome, "rejected");
+      assert.match(err.message, match);
+      assert.doesNotMatch(err.message, /segredo|test-access/);
+      return true;
+    });
+    assert.equal(calls.length - before, 2);
+  }
+});
+
+test("o erro distingue uma autenticação interrompida de uma geração com entrega incerta", async () => {
+  results.push(new Error("privado"), oauth, new Error("privado"), oauth, completed());
+  await assert.rejects(generateVideo("Teste"), { outcome: "rejected" });
+  await assert.rejects(generateVideo("Teste"), { outcome: "uncertain" });
+  await assert.rejects(generateVideo("Teste"), { outcome: "uncertain" });
+  assert.equal(calls.length, 5);
+});

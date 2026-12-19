@@ -3,6 +3,7 @@
 import { ChevronLeft, ChevronRight, Palette, RefreshCw } from "lucide-react";
 import { useEffect, useEffectEvent, useState } from "react";
 import { validColorPlan, type ColorPlan } from "@/lib/agent-types";
+import { trackRequest } from "../agents/agent-requests";
 import { http } from "@/lib/client";
 import { imageUrl } from "@/lib/images";
 
@@ -31,7 +32,9 @@ export function AgentColorPlan({ cardId, imageIds, giftId, plan, editable, disab
   useEffect(() => {
     if (!editable || (hasPlan && !retry)) return;
     let live = true;
-    http.post<ColorPlan>("/api/agentes/cores", { cardId, giftId }).then(
+    trackRequest({ agent: "colors", cardId }, () =>
+      http.post<ColorPlan>("/api/agentes/cores", { cardId, giftId }),
+    ).then(
       (result) => { if (live) receive(result); },
       (e) => { if (live) setError(e instanceof Error ? e.message : "Não foi possível analisar as cores."); },
     ).finally(() => {

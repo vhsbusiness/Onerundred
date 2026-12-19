@@ -1062,6 +1062,125 @@ async function profileAtPublication(id,options={}) {
   return ad;
 }
 
+// Banco e aparelhos temporários. Só o transporte Web Push é substituído.
+async function pushDevices(t, id, enabled = true) {
+  const webpush = require("web-push");
+  const keys = webpush.generateVAPIDKeys();
+  const env = { VAPID_PUBLIC_KEY: keys.publicKey, VAPID_PRIVATE_KEY: keys.privateKey };
+  const before = { ...process.env };
+  Object.assign(process.env, env);
+  const owner = "https://push.example.invalid/" + id;
+  const other = await user();
+  t.after(async () => {
+    for (const k in env) {
+      if (before[k] === undefined) delete process.env[k];
+      else process.env[k] = before[k];
+    }
+    await prisma.pushSubscription.deleteMany({ where: { userId: { in: [id, other] } } });
+  });
+  const sent = [];
+  t.mock.method(webpush, "sendNotification", async (sub, payload) => {
+    sent.push({ endpoint: sub.endpoint, ...JSON.parse(payload) });
+    return { statusCode: 201 };
+  });
+  for (const userId of [id, other]) {
+    await prisma.notificationPref.create({ data: { userId, enabled: userId === other || enabled } });
+    await prisma.pushSubscription.create({
+      data: { userId, endpoint: "https://push.example.invalid/" + userId, p256dh: "simulado", auth: "simulado" },
+    });
+  }
+  return { owner, sent };
+}
+
+test("Push · uma notificação ao dono por etapa de oferta criada com link para o cartão pessoal", async t => {
+  const { id, target, task } = await setup();
+  const { owner, sent } = await pushDevices(t, id);
+  const job = await task();
+  for (const title of ["Conferir fotos", "Aprovar texto"])
+    await job.act({ action: "step", title, listId: target.lists[0].id });
+  await job.act(job.run);
+  assert.equal(sent.length, 0);
+  await processAgentQueue();
+  const first = (await job.detail()).steps[0].cardId;
+  assert.equal(sent.length, 1);
+  await processAgentQueue();
+  assert.equal(sent.length, 1);
+  await repo.completeCard(id, first);
+  await processAgentQueue();
+  const second = (await job.detail()).steps[1].cardId;
+  assert.equal(sent.length, 2);
+  assert.notEqual(sent[0].tag, sent[1].tag);
+  for (const [i, cardId] of [first, second].entries()) {
+    assert.equal(sent[i].endpoint, owner);
+    assert.equal(sent[i].url, "/quadros/" + target.id + "?card=" + cardId);
+    assert.match(sent[i].title + sent[i].body, /oferta/i);
+  }
+});
+
+test("Push · criação do canal avisa uma vez após a publicação, sem o ID da conta", async t => {
+  mockAdsNetwork(t);
+  const { id, target } = await setup();
+  const { owner, sent } = await pushDevices(t, id);
+  const ad = await profileAtPublication(id);
+  assert.equal(sent.length, 0);
+  const result = await ad.send("publish", { domain: adsInput.domain, confirmed: true });
+  const { cardId } = result.order.channelTask;
+  await ad.send("channel");
+  await refreshAds();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].endpoint, owner);
+  assert.equal(sent[0].url, "/quadros/" + target.id + "?card=" + cardId);
+  assert.match(sent[0].title + sent[0].body, /YouTube/i);
+  assert.doesNotMatch(JSON.stringify(sent), /123-456-7890|1234567890|easefy/i);
+});
+
+test("Push · só avisa na retomada se a lista privada ainda não existia ao publicar", async t => {
+  mockAdsNetwork(t);
+  const { id, target } = await setup();
+  await inviteToBoard(id, target.id, await user());
+  const { sent } = await pushDevices(t, id);
+  const ad = await profileAtPublication(id);
+  await ad.send("publish", { domain: adsInput.domain, confirmed: true });
+  assert.equal(sent.length, 0);
+  const other = await repo.createBoard(id, "Privado", "tasks");
+  await repo.createList(id, { boardId: other.id, name: "Mais importantes", priority: 1 });
+  await Promise.allSettled([ad.send("channel"), ad.send("channel")]);
+  const { cardId } = (await ad.read()).order.channelTask;
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].url, "/quadros/" + other.id + "?card=" + cardId);
+});
+
+test("Push · desativado ou com falha não impede a criação nem repete a tarefa", async t => {
+  mockAdsNetwork(t);
+  const { id, task, target } = await setup();
+  const { sent } = await pushDevices(t, id, false);
+  const job = await task();
+  await job.act({ action: "step", title: "Validar", listId: target.lists[0].id });
+  await job.act(job.run);
+  await processAgentQueue();
+  assert.ok((await job.detail()).steps[0].cardId);
+  assert.equal(sent.length, 0);
+  await prisma.notificationPref.update({ where: { userId: id }, data: { enabled: true } });
+  const ad = await profileAtPublication(id);
+  const failure = t.mock.method(lib("notifications"), "sendToUser", async () => { throw Error("falha simulada"); });
+  const result = await ad.send("publish", { domain: adsInput.domain, confirmed: true });
+  const { cardId } = result.order.channelTask;
+  assert.equal((await ad.send("channel")).order.channelTask.cardId, cardId);
+  assert.equal(failure.mock.callCount(), 1);
+  assert.equal(await prisma.notificationLog.count({ where: { userId: id, period: cardId } }), 0);
+});
+
+test("Push · nenhuma notificação se a transação de criação da tarefa for desfeita", async t => {
+  mockAdsNetwork(t);
+  const { id } = await setup();
+  const { sent } = await pushDevices(t, id);
+  const ad = await profileAtPublication(id);
+  t.mock.method(lib("ads-plan"), "recordStep", async () => { throw Error("reverter etapa"); });
+  await assert.rejects(ad.send("publish", { domain: adsInput.domain, confirmed: true }), /reverter etapa/);
+  assert.equal(await prisma.agentStep.count({ where: { jobId: ad.id } }), 0);
+  assert.equal(sent.length, 0);
+});
+
 test("Canal · aguarda o DNS, cria só uma tarefa privada e não confunde arquivamento com conclusão", async t => {
   const api=mockAdsNetwork(t);
   const {id,target}=await setup();
@@ -1273,6 +1392,8 @@ test("Automático · se o Cloud perde a resposta, o agente não repete a geraç�
   const failed=await ad.read();
   assert.equal(failed.status,"ads");
   assert.equal(failed.order.uploadPending,true);
+  assert.equal(failed.order.videoFailure,"uncertain");
+  assert.doesNotMatch(failed.message,/timeout/);
   assert.equal(failed.order.mp4Ready,undefined);
   assert.equal(nextStep(failed.order),"video");
   assert.equal(generate.mock.callCount(),1);
@@ -1317,4 +1438,36 @@ test("Automático · um vídeo demorado não bloqueia outras ordens na fila", as
     release.resolve();
     await slow;
   }
+});
+
+test("Automático · recusa de acesso ao vídeo fica no cartão e no histórico até uma nova autorização", async t => {
+  mockAdsNetwork(t);
+  const {id}=await setup();
+  const ad=await adsTask(id,{...automaticBrief,...detectedAccount});
+  const cloud=lib("ads-cloud");
+  const {readAdsVideo}=lib("ads-video-store");
+  t.mock.method(cloud, "cloudConfigured", ()=>true);
+  const generate=t.mock.method(cloud, "generateVideo", async()=> {
+    throw new cloud.VideoError(403, "O Google recusou o acesso ao modelo.", "rejected");
+  });
+  await refreshAds();
+  await repo.completeCard(id,(await ad.read()).order.channelTask.cardId);
+  for (let i=0;i<3;i++) await refreshAds();
+  const failed=await ad.read();
+  assert.equal(failed.status,"ads");
+  assert.equal(failed.order.videoFailure,"rejected");
+  assert.equal(failed.order.mp4Ready,undefined);
+  assert.match(failed.message,/recusou o acesso/);
+  assert.equal(await prisma.agentEvent.count({where:{jobId:ad.id,message:failed.message}}),1);
+  const confirm={profileNo:failed.order.profileNo, customerId:failed.order.customerId,version:failed.version,confirmed:true,confirmCost:true};
+  await assert.rejects(startProfileVideo(id,ad.id,confirm),{status:409});
+  assert.equal(generate.mock.callCount(),1);
+  generate.mock.mockImplementation(async()=>upload);
+  await startProfileVideo(id,ad.id,{...confirm,retryChecked:true});
+  const ready=await ad.read();
+  assert.equal(ready.order.videoFailure,undefined);
+  assert.equal(ready.order.uploadPending,false);
+  assert.equal(ready.order.mp4Ready,true);
+  assert.deepEqual(Buffer.from(await readAdsVideo(id,ad.id)),Buffer.from(upload.bytes));
+  assert.equal(generate.mock.callCount(),2);
 });

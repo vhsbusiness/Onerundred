@@ -18,13 +18,14 @@ import {
   dnsConfigured,
   youtubeConfigured,
 } from "./ads-assets";
-import { cloudConfigured, generateVideo } from "./ads-cloud";
+import { cloudConfigured, generateVideo, VideoError } from "./ads-cloud";
 import { easePage, pageConfigured, pageModels } from "./ads-page";
 import { channel, field, makePlan, privateMap, recordStep, video, type Input, chooseModel } from "./ads-plan";
 import { prisma } from "./db";
 import { ApiError } from "./errors";
 import { todayKey } from "./time";
 import { pngData } from "./ads-script";
+import { notifyAgentTask } from "./agent-task-notification";
 import { channelTask } from "./ads-channel";
 import { randomUUID } from "node:crypto";
 import { listDomains, reserveDomain, assertDomain, useDomain } from "./ads-domains";
@@ -319,6 +320,7 @@ async function perform(userId: string, o: AdsOrder, step: AdsStep, body: Input, 
           throw conflict();
         o.videoId = video(body.videoId);
         o.videoSource = "manual";
+        delete o.videoFailure;
         o.uploadPending = false;
         break;
       }
@@ -452,14 +454,17 @@ export async function startProfileVideo(userId: string, id: string, body: Input,
       status: "adsBusy",
       updatedAt: lock,
       message: "Gerando o vídeo…",
-      options: JSON.stringify({ ...o, uploadPending: true }),
+      options: JSON.stringify({ ...o, uploadPending: true, videoFailure: undefined }),
     },
   });
   if (!claimed.count) throw conflict();
   const where = { ...current, status: "adsBusy", updatedAt: lock };
+  let phase: "domain" | "cloud" | "storage" = "domain";
   try {
     await assertDomain(userId, o);
+    phase = "cloud";
     const { bytes } = await generateVideo(o.page.prompt);
+    phase = "storage";
     const updatedAt = new Date(Math.max(Date.now(), lock.getTime() + 1));
     const message = "MP4 pronto. Envie o vídeo pelo YouTube Studio do perfil " + o.profileNo + " e cole o link.";
     await prisma.$transaction(async (tx) => {
@@ -469,7 +474,7 @@ export async function startProfileVideo(userId: string, id: string, body: Input,
           status: "ads",
           updatedAt,
           message,
-          options: JSON.stringify({ ...o, uploadPending: false, mp4Ready: true }),
+          options: JSON.stringify({ ...o, uploadPending: false, mp4Ready: true, videoFailure: undefined }),
         },
       });
       if (!saved.count) throw conflict();
@@ -478,21 +483,37 @@ export async function startProfileVideo(userId: string, id: string, body: Input,
     });
     return { bytes, version: updatedAt.toISOString() };
   } catch (error) {
-    await prisma.agentJob.updateMany({
-      where,
-      data: { status: "ads", message: "Confira o consumo no Google Cloud antes de tentar novamente." },
+    const failure = phase === "domain"
+      ? new VideoError(409, "Confira o domínio da ordem antes de gerar o vídeo.", "rejected")
+      : error instanceof VideoError
+        ? error
+        : new VideoError(502, phase === "storage"
+          ? "O Google devolveu o vídeo, mas o MP4 não foi salvo. Confira o consumo antes de repetir."
+          : "A entrega do MP4 não foi confirmada. Confira o consumo no Google Cloud antes de repetir.", "uncertain");
+    const message = failure.message;
+    await prisma.$transaction(async (tx) => {
+      const updated = await tx.agentJob.updateMany({
+        where,
+        data: {
+          status: "ads",
+          updatedAt: new Date(Math.max(Date.now(), lock.getTime() + 1)),
+          message,
+          options: JSON.stringify({ ...o, uploadPending: true, videoFailure: failure.outcome }),
+        },
+      });
+      if (updated.count) await tx.agentEvent.create({ data: { jobId: id, message } });
     });
-    throw error;
+    throw failure;
   }
 }
 
 async function checkChannel(userId: string, current: AdsView) {
   const o = current.order;
-  await prisma.$transaction(async (tx) => {
+  const created = await prisma.$transaction(async (tx) => {
     const where = { ...task(userId, o.id), status: "ads", updatedAt: new Date(current.version) };
     const claimed = await tx.agentJob.updateMany({ where, data: { updatedAt: where.updatedAt } });
     if (!claimed.count) throw conflict();
-    const wait = await channelTask(tx, userId, o);
+    const { message: wait, newTaskId } = await channelTask(tx, userId, o);
     if (!wait) {
       o.complete.push("channel");
       await recordStep(tx, userId, o, "channel");
@@ -500,7 +521,7 @@ async function checkChannel(userId: string, current: AdsView) {
     const queued = !wait && serverStep(o) === "video";
     const message =
       wait || (queued ? queuedMessage("video") : "Canal confirmado por você. Continue com o vídeo da ordem.");
-    if (wait && current.message === wait) return;
+    if (!newTaskId && wait && current.message === wait) return;
     await tx.agentJob.update({
       where: { cardId: o.id },
       data: {
@@ -511,7 +532,9 @@ async function checkChannel(userId: string, current: AdsView) {
         updatedAt: new Date(Math.max(Date.now(), where.updatedAt.getTime() + 1)),
       },
     });
+    return newTaskId;
   });
+  if (created) await notifyAgentTask(userId, created, "channel");
   return getAds(userId, o.id);
 }
 
@@ -618,10 +641,11 @@ export async function advanceAds(
   const done = !!o.campaign && completed;
   const next = completed ? serverStep(o) : undefined;
   if (next) message = queuedMessage(next);
-  await prisma.$transaction(async (tx) => {
-    if (completed && step === "publish" && nextStep(o) === "channel") {
-      message = (await channelTask(tx, userId, o)) ?? message;
-    }
+  const created = await prisma.$transaction(async (tx) => {
+    const channel = completed && step === "publish" && nextStep(o) === "channel"
+      ? await channelTask(tx, userId, o)
+      : undefined;
+    message = channel?.message ?? message;
     const saved = await tx.agentJob.updateMany({
       where: { ...where, status: "adsBusy", updatedAt: lock },
       data: {
@@ -650,7 +674,9 @@ export async function advanceAds(
         data: { listId: target.id, position: (last._max.position ?? -1) + 1, completedAt: new Date() },
       });
     }
+    return channel?.newTaskId;
   });
+  if (created) await notifyAgentTask(userId, created, "channel");
   return getAds(userId, id);
 }
 
