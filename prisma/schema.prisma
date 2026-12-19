@@ -202,8 +202,16 @@ model AgentJob {
   updatedAt DateTime @updatedAt
   steps     AgentStep[]
   events    AgentEvent[]
+  video     AdsVideo?
 
   @@index([status, updatedAt])
+}
+
+/// Um MP4 privado por ordem, mantido fora das consultas de cartões e da fila.
+model AdsVideo {
+  cardId String   @id
+  job    AgentJob @relation(fields: [cardId], references: [cardId], onDelete: Cascade)
+  bytes  Bytes
 }
 
 // Keep the original destination and card IDs if a personal card/list disappears.

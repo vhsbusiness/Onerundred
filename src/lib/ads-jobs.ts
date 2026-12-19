@@ -29,6 +29,7 @@ import { channelTask } from "./ads-channel";
 import { randomUUID } from "node:crypto";
 import { listDomains, reserveDomain, assertDomain, useDomain } from "./ads-domains";
 import { preflightCname } from "./ads-assets";
+import { saveAdsVideo } from "./ads-video-store";
 
 const conflict = () => new ApiError(409, "A ordem mudou. Atualize o cartão e confira a etapa.");
 const unavailable = () => new ApiError(404, "Ordem indisponível.");
@@ -40,6 +41,49 @@ type Upload = { bytes: Uint8Array; mimeType: string };
 const requireYes = (value: unknown) => {
   if (value !== true) throw new ApiError(400, "Confirme a operação no cartão.");
 };
+
+// Uma ordem explícita cobre a primeira execução de cada serviço. O worker só
+// consome adsQueued. Uma falha ou interrupção sempre devolve a ordem a ads.
+function automate(order: AdsOrder, body: Input) {
+  if (
+    !order.profileNo ||
+    order.profileNo !== body.profileNo ||
+    order.automatic ||
+    order.poll ||
+    order.uploadPending ||
+    !order.domainId ||
+    !order.modelId
+  )
+    throw conflict();
+  requireYes(body.confirmed);
+  requireYes(body.confirmCost);
+  order.automatic = true;
+}
+
+function serverStep(o: AdsOrder) {
+  if (!o.automatic || !o.profileNo || !/^\d{10}$/.test(o.customerId) || o.poll || o.uploadPending) return;
+  const step = nextStep(o);
+  if (step === "page" || step === "dns" || step === "publish") return step;
+  if (step === "video" && !o.mp4Ready && !o.videoId && o.channelTask && o.complete.includes("channel")) return step;
+}
+
+function queuedMessage(step: AdsStep) {
+  return step === "video" ? "Na fila para gerar o MP4 de 10 segundos." : "Na fila · " + adsSteps[step];
+}
+
+function bindProfile(o: AdsOrder, body: Input) {
+  const id = body.detectedId;
+  if (
+    !o.profileNo ||
+    body.profileNo !== o.profileNo ||
+    typeof id !== "string" ||
+    !/^\d{10}$/.test(id) ||
+    (o.customerId && id !== o.customerId)
+  )
+    throw new ApiError(409, "Confira se o perfil abriu a conta correta.");
+  o.customerId = id;
+  o.account = "Perfil " + o.profileNo + " · " + id.replace(/^(\d{3})(\d{3})(\d{4})$/, "$1-$2-$3");
+}
 
 export async function adsConfig(userId: string): Promise<AdsConfig> {
   const [nodes, models, domains] = await Promise.all([
@@ -74,8 +118,10 @@ export async function getAds(userId: string, id: string): Promise<AdsView> {
     select: { status: true, message: true, options: true, updatedAt: true },
   });
   if (!job) throw unavailable();
+  const order = JSON.parse(job.options);
+  if (order.cancelled) throw unavailable();
   return {
-    order: JSON.parse(job.options),
+    order,
     status: job.status,
     message: job.message,
     version: job.updatedAt.toISOString(),
@@ -95,7 +141,7 @@ export async function createAds(userId: string, body: Input) {
     if (body.profileNo) {
       const waiting = await tx.agentJob.findMany({
         where: {
-          status: { in: ["ads", "adsBusy"] },
+          status: { in: ["ads", "adsBusy", "adsQueued"] },
           cardId: { startsWith: "ads-" },
           card: { archivedAt: null, list: { board: agentOwner(userId) } },
         },
@@ -111,14 +157,23 @@ export async function createAds(userId: string, body: Input) {
     const order = makePlan({ ...body, domain: domain.host }, orderId, model);
     order.domainId = domain.id;
     order.domainZone = domain.zone;
-    const message = order.profileNo
-      ? "Confira os textos e abra o perfil " + order.profileNo + " no AdsPower."
-      : "Ordem preparada. Confira os textos e valide a conta.";
+    if (body.automatic === true) automate(order, body);
+    let message = order.automatic
+      ? "Ordem automática criada. Aguardando a conta do perfil " + order.profileNo + "."
+      : order.profileNo
+        ? "Confira os textos e abra o perfil " + order.profileNo + " no AdsPower."
+        : "Ordem preparada. Confira os textos e valide a conta.";
     const list = await tx.list.findFirstOrThrow({
       where: { boardId, board: agentOwner(userId), kind: "normal", priority: body.priority === 2 ? 2 : 1 },
     });
     const last = await tx.card.aggregate({ where: { listId: list.id }, _max: { position: true } });
     await recordStep(tx, userId, order, "brief");
+    if (order.automatic && body.detectedId !== undefined) {
+      bindProfile(order, body);
+      order.complete.push("account");
+      await recordStep(tx, userId, order, "account");
+      message = queuedMessage("page");
+    }
     await tx.card.create({
       data: {
         id: order.id,
@@ -134,7 +189,14 @@ export async function createAds(userId: string, body: Input) {
           order.product +
           " · " +
           order.country,
-        agent: { create: { status: "ads", message, options: JSON.stringify(order), events: { create: { message } } } },
+        agent: {
+          create: {
+            status: serverStep(order) ? "adsQueued" : "ads",
+            message,
+            options: JSON.stringify(order),
+            events: { create: { message } },
+          },
+        },
       },
     });
   });
@@ -187,7 +249,7 @@ export async function adsScript(userId: string, id: string, body: Input) {
   await assertDomain(userId, order);
   let logo: string | undefined;
   if (step === "campaign") {
-    requireYes(body.commercial);
+    requireYes(order.commercial || body.commercial);
     if (!order.videoId || !order.page?.link || !order.purchase || !order.pageView || body.dailyBudget !== dailyBudget)
       throw conflict();
     const asset = await easePage(order, "get");
@@ -205,16 +267,7 @@ async function perform(userId: string, o: AdsOrder, step: AdsStep, body: Input, 
   switch (step) {
     case "account": {
       if (o.profileNo) {
-        const id = body.detectedId;
-        if (
-          body.profileNo !== o.profileNo ||
-          typeof id !== "string" ||
-          !/^\d{10}$/.test(id) ||
-          (o.customerId && id !== o.customerId)
-        )
-          throw new ApiError(409, "Confira se o perfil abriu a conta correta.");
-        o.customerId = id;
-        o.account = "Perfil " + o.profileNo + " · " + id.replace(/^(\d{3})(\d{3})(\d{4})$/, "$1-$2-$3");
+        bindProfile(o, body);
         break;
       }
       const account = await checkGoogleAccount(o.customerId);
@@ -314,11 +367,12 @@ async function perform(userId: string, o: AdsOrder, step: AdsStep, body: Input, 
     case "billing": {
       requireYes(body.paymentReady);
       requireYes(body.tagsReady);
+      if (o.automatic && body.commercial === true) o.commercial = true;
       break;
     }
     case "campaign": {
       requireYes(body.confirmed);
-      requireYes(body.commercial);
+      requireYes(o.commercial || body.commercial);
       if (body.dailyBudget !== dailyBudget || !o.videoId || !o.page?.link || !o.purchase || !o.pageView)
         throw conflict();
       if (o.profileNo) {
@@ -350,13 +404,14 @@ async function perform(userId: string, o: AdsOrder, step: AdsStep, body: Input, 
 }
 
 // Downloads para o administrador. O YouTube não recebe credenciais, arquivos ou chamadas do perfil.
-async function profileMedia(userId: string, id: string, body: Input) {
+async function profileMedia(userId: string, id: string, body: Input, queued = false) {
   const { order: o, status, version } = await getAds(userId, id);
   if (
     !o.profileNo ||
     !o.customerId ||
     !o.page?.link ||
-    status !== "ads" ||
+    status !== (queued ? "adsQueued" : "ads") ||
+    (queued && serverStep(o) !== "video") ||
     version !== body.version ||
     body.profileNo !== o.profileNo ||
     body.customerId !== o.customerId ||
@@ -375,19 +430,20 @@ export async function profileLogo(userId: string, id: string, body: Input) {
   return Buffer.from(pngData(logo), "base64");
 }
 
-export async function startProfileVideo(userId: string, id: string, body: Input) {
-  const { o, version } = await profileMedia(userId, id, body);
+export async function startProfileVideo(userId: string, id: string, body: Input, queued = false) {
+  const { o, version } = await profileMedia(userId, id, body, queued);
   if (
     nextStep(o) !== "video" ||
     !o.channelTask ||
     !o.complete.includes("channel") ||
     o.videoId ||
+    o.mp4Ready ||
     (o.uploadPending && body.retryChecked !== true)
   )
     throw conflict();
   requireYes(body.confirmCost);
   if (!o.page?.prompt || !cloudConfigured()) throw new ApiError(409, "Conecte o Google Cloud antes de gerar o vídeo.");
-  const current = { ...task(userId, id), status: "ads", updatedAt: new Date(version) };
+  const current = { ...task(userId, id), status: queued ? "adsQueued" : "ads", updatedAt: new Date(version) };
   const lock = new Date(Math.max(Date.now(), current.updatedAt.getTime() + 1));
   // Marque antes da chamada paga. Uma falha ou um timeout exige nova confirmação.
   const claimed = await prisma.agentJob.updateMany({
@@ -405,11 +461,21 @@ export async function startProfileVideo(userId: string, id: string, body: Input)
     await assertDomain(userId, o);
     const { bytes } = await generateVideo(o.page.prompt);
     const updatedAt = new Date(Math.max(Date.now(), lock.getTime() + 1));
-    const saved = await prisma.agentJob.updateMany({
-      where,
-      data: { status: "ads", updatedAt, message: "Vídeo gerado. Após o envio no YouTube Studio, informe o link." },
+    const message = "MP4 pronto. Envie o vídeo pelo YouTube Studio do perfil " + o.profileNo + " e cole o link.";
+    await prisma.$transaction(async (tx) => {
+      const saved = await tx.agentJob.updateMany({
+        where,
+        data: {
+          status: "ads",
+          updatedAt,
+          message,
+          options: JSON.stringify({ ...o, uploadPending: false, mp4Ready: true }),
+        },
+      });
+      if (!saved.count) throw conflict();
+      await saveAdsVideo(tx, id, bytes);
+      await tx.agentEvent.create({ data: { jobId: id, message } });
     });
-    if (!saved.count) throw conflict();
     return { bytes, version: updatedAt.toISOString() };
   } catch (error) {
     await prisma.agentJob.updateMany({
@@ -431,11 +497,14 @@ async function checkChannel(userId: string, current: AdsView) {
       o.complete.push("channel");
       await recordStep(tx, userId, o, "channel");
     }
-    const message = wait || "Canal confirmado por você. Continue com o vídeo da ordem.";
+    const queued = !wait && serverStep(o) === "video";
+    const message =
+      wait || (queued ? queuedMessage("video") : "Canal confirmado por você. Continue com o vídeo da ordem.");
     if (wait && current.message === wait) return;
     await tx.agentJob.update({
       where: { cardId: o.id },
       data: {
+        status: queued ? "adsQueued" : "ads",
         message,
         options: JSON.stringify(o),
         events: { create: { message } },
@@ -446,25 +515,55 @@ async function checkChannel(userId: string, current: AdsView) {
   return getAds(userId, o.id);
 }
 
-export async function advanceAds(userId: string, id: string, body: Input, upload?: Upload, automatic = false) {
+export async function advanceAds(
+  userId: string,
+  id: string,
+  body: Input,
+  upload?: Upload,
+  source: "user" | "poll" | "queue" = "user",
+) {
   const current = await getAds(userId, id);
   const o = current.order;
   const step = nextStep(o);
+  const queued = source === "queue";
+  const pollingStep = source === "poll";
+  const activating = body.action === "automate";
   const edit = body.action === "edit";
   if (
     !step ||
-    current.status !== "ads" ||
+    o.id !== id ||
+    current.status !== (queued ? "adsQueued" : "ads") ||
     body.version !== current.version ||
-    (!edit && step !== body.action) ||
+    (!edit && !activating && step !== body.action) ||
     (upload && step !== "video") ||
-    (automatic && !["publish", "video"].includes(step))
+    (source !== "user" && (edit || activating || upload)) ||
+    (queued && (serverStep(o) !== step || step === "video")) ||
+    (pollingStep && (o.poll !== step || !["publish", "video"].includes(step)))
   )
     throw conflict();
+  if (activating) {
+    automate(o, body);
+    const queuedStep = serverStep(o);
+    if (!queuedStep || upload) throw conflict();
+    await assertDomain(userId, o);
+    const message = queuedMessage(queuedStep);
+    const saved = await prisma.agentJob.updateMany({
+      where: { ...task(userId, id), status: "ads", updatedAt: new Date(current.version) },
+      data: {
+        status: "adsQueued",
+        message,
+        options: JSON.stringify(o),
+        updatedAt: new Date(Math.max(Date.now(), Date.parse(current.version) + 1)),
+      },
+    });
+    if (!saved.count) throw conflict();
+    return getAds(userId, id);
+  }
   if (step === "channel") {
     if (edit || current.order.id !== id) throw conflict();
     return checkChannel(userId, current);
   }
-  const where = { ...task(userId, id), status: "ads", updatedAt: new Date(current.version) };
+  const where = { ...task(userId, id), status: current.status, updatedAt: new Date(current.version) };
   const lock = new Date(Math.max(Date.now(), where.updatedAt.getTime() + 1));
   const uploading = !o.profileNo && step === "video" && (upload || body.cloud === true) && body.confirmed === true;
   const claimed = await prisma.agentJob.updateMany({
@@ -504,11 +603,11 @@ export async function advanceAds(userId: string, id: string, body: Input, upload
       error instanceof ApiError
         ? error.message
         : "O serviço não confirmou a operação. Confira o resultado antes de tentar novamente.";
-    if (automatic && step === "video" && o.videoId) pending = true;
+    if (pollingStep && step === "video" && o.videoId) pending = true;
   }
   // Publicação já autorizada e verificação de vídeo enviado. Nunca repetir criação, cobrança ou upload.
   if (pending && !(o.profileNo && step === "video")) {
-    const attempts = automatic ? (o.polls ?? 0) + 1 : 0;
+    const attempts = pollingStep ? (o.polls ?? 0) + 1 : 0;
     o.polls = attempts;
     o.poll = attempts < 40 ? (step as "publish" | "video") : undefined;
     if (!o.poll) message += " Confira no serviço e atualize o cartão.";
@@ -517,6 +616,8 @@ export async function advanceAds(userId: string, id: string, body: Input, upload
     delete o.polls;
   }
   const done = !!o.campaign && completed;
+  const next = completed ? serverStep(o) : undefined;
+  if (next) message = queuedMessage(next);
   await prisma.$transaction(async (tx) => {
     if (completed && step === "publish" && nextStep(o) === "channel") {
       message = (await channelTask(tx, userId, o)) ?? message;
@@ -524,7 +625,7 @@ export async function advanceAds(userId: string, id: string, body: Input, upload
     const saved = await tx.agentJob.updateMany({
       where: { ...where, status: "adsBusy", updatedAt: lock },
       data: {
-        status: done ? "done" : "ads",
+        status: done ? "done" : next ? "adsQueued" : "ads",
         message,
         options: JSON.stringify(o),
         url: o.campaign?.url ?? null,
@@ -537,7 +638,7 @@ export async function advanceAds(userId: string, id: string, body: Input, upload
       await recordStep(tx, userId, o, step);
       if (o.mapIssue) await tx.agentJob.update({ where: { cardId: id }, data: { options: JSON.stringify(o) } });
     }
-    if (!automatic || completed || !o.poll)
+    if (!pollingStep || completed || !o.poll)
       await tx.agentEvent.create({
         data: { jobId: id, message: completed ? adsSteps[step] + " · " + message : message },
       });
@@ -601,10 +702,63 @@ async function refreshChannels() {
   }
 }
 
-let polling = false;
+// A fila é durável. Somente o executor que trocar a versão por adsBusy inicia a chamada.
+// Após uma resposta definitiva o próximo serviço pode começar na mesma execução.
+export async function runQueuedAds(userId: string, id: string) {
+  let view = await getAds(userId, id);
+  while (view.status === "adsQueued") {
+    const { order: o, version } = view;
+    const step = serverStep(o);
+    try {
+      if (!step || o.id !== id) throw conflict();
+      if (step === "video") {
+        await startProfileVideo(
+          userId,
+          id,
+          {
+            profileNo: o.profileNo,
+            customerId: o.customerId,
+            version,
+            confirmed: true,
+            confirmCost: true,
+          },
+          true,
+        );
+        return;
+      }
+      view = await advanceAds(
+        userId,
+        id,
+        {
+          action: step,
+          version,
+          confirmed: true,
+          confirmCost: step === "page",
+          domain: o.domain,
+          target: o.page?.target,
+        },
+        undefined,
+        "queue",
+      );
+    } catch (error) {
+      // Só libera pré-requisitos falhos. Outro executor pode já ter assumido a etapa.
+      await prisma.agentJob.updateMany({
+        where: { ...task(userId, id), status: "adsQueued", updatedAt: new Date(version) },
+        data: {
+          status: "ads",
+          message: error instanceof ApiError ? error.message : "Confira a etapa antes de tentar novamente.",
+        },
+      });
+      return;
+    }
+  }
+}
+
+let scanning = false;
 export async function refreshAds() {
-  if (polling) return;
-  polling = true;
+  if (scanning) return;
+  scanning = true;
+  let operations: Promise<void>[];
   try {
     const card = { archivedAt: null, list: { board: { type: "agents", user: { active: true, role: "admin" } } } };
     await prisma.agentJob.updateMany({
@@ -612,6 +766,12 @@ export async function refreshAds() {
       data: { status: "ads", message: "Operação interrompida. Verifique o resultado externo antes de repetir." },
     });
     await refreshChannels();
+    const queued = await prisma.agentJob.findMany({
+      where: { card, status: "adsQueued", cardId: { startsWith: "ads-" } },
+      orderBy: { updatedAt: "asc" },
+      take: 4,
+      select: { cardId: true, card: { select: { list: { select: { board: { select: { userId: true } } } } } } },
+    });
     const jobs = await prisma.agentJob.findMany({
       where: {
         card,
@@ -628,19 +788,29 @@ export async function refreshAds() {
         card: { select: { list: { select: { board: { select: { userId: true } } } } } },
       },
     });
-    for (const job of jobs) {
-      const o: AdsOrder = JSON.parse(job.options);
-      if ((o.poll !== "publish" && o.poll !== "video") || o.poll !== nextStep(o) || (o.profileNo && o.poll === "video"))
-        continue;
-      await advanceAds(
-        job.card.list.board.userId,
-        job.cardId,
-        { action: o.poll, version: job.updatedAt.toISOString(), confirmed: true, domain: o.domain },
-        undefined,
-        true,
-      ).catch(() => undefined);
-    }
+    operations = [
+      ...queued.map((job) => runQueuedAds(job.card.list.board.userId, job.cardId).catch(() => undefined)),
+      ...jobs.map(async (job) => {
+        const o: AdsOrder = JSON.parse(job.options);
+        if (
+          (o.poll !== "publish" && o.poll !== "video") ||
+          o.poll !== nextStep(o) ||
+          (o.profileNo && o.poll === "video")
+        )
+          return;
+        await advanceAds(
+          job.card.list.board.userId,
+          job.cardId,
+          { action: o.poll, version: job.updatedAt.toISOString(), confirmed: true, domain: o.domain },
+          undefined,
+          "poll",
+        ).catch(() => undefined);
+      }),
+    ];
   } finally {
-    polling = false;
+    scanning = false;
   }
+  // A geração pode levar minutos. O lock de cada cartão protege a execução
+  // enquanto uma nova varredura atende as outras ordens.
+  await Promise.all(operations);
 }

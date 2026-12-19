@@ -1,12 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowUpRight, Copy } from "lucide-react";
-import { askConfirm, notify } from "@/components/ui/ConfirmProvider";
+import { notify } from "@/components/ui/ConfirmProvider";
 import { ADS_ENDPOINT, dailyBudget, type AdsView } from "@/lib/ads-types";
 import { http } from "@/lib/client";
 
-export async function openProfile(profileNo: string, expected: string, scripts = false) {
+export async function openProfile(profileNo: string, expected: string, scripts = false, signal?: AbortSignal) {
   let response: Response;
   try {
     response = await fetch("http://127.0.0.1:3218/" + (scripts ? "scripts" : "open"), {
@@ -17,7 +17,7 @@ export async function openProfile(profileNo: string, expected: string, scripts =
       redirect: "error",
       headers: { "Content-Type": "application/json", "X-Onerundred-Local": "1" },
       body: JSON.stringify({ profileNo }),
-      signal: AbortSignal.timeout(65_000),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(65_000)]) : AbortSignal.timeout(65_000),
     });
   } catch {
     throw new Error(
@@ -34,87 +34,123 @@ export async function openProfile(profileNo: string, expected: string, scripts =
   return data.customerId as string;
 }
 
+// O servidor valida o comprovante novamente antes de concluir a etapa.
+function matchesReceipt(raw: string, id: string, customerId: string, step: "goals" | "campaign") {
+  const line = raw.trim();
+  if (raw.length > 1500 || !line.startsWith("ONERUNDRED:")) return false;
+  try {
+    const result = JSON.parse(line.slice("ONERUNDRED:".length));
+    if (result?.orderId !== id || result.customerId !== customerId || result.action !== step) return false;
+    const numeric = (v: unknown) => typeof v === "string" && /^[1-9]\d{0,18}$/.test(v);
+    return step === "goals"
+      ? numeric(result.purchase) && numeric(result.pageView) && result.purchase !== result.pageView
+      : result.status === "PAUSED" && numeric(result.campaignId);
+  } catch {
+    return false;
+  }
+}
+
 export function ProfileAction({ view, step }: { view: AdsView; step: "goals" | "campaign" | "billing" }) {
-  const o = view.order;
-  const [script, setScript] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [commercial, setCommercial] = useState(false);
-  const [error, setError] = useState("");
+  const { order: o, status, version } = view;
+  const { profileNo, customerId: expected, id } = o;
   const campaign = step === "campaign";
-  async function prepare() {
-    if (!o.profileNo || busy) return;
-    setBusy(true);
-    setError("");
+  const declared = campaign && o.commercial === true;
+  const automatic = o.automatic === true && step !== "billing" && (!campaign || declared);
+  const stage = [id, step, profileNo, expected].join("/");
+  const key = stage + "/" + version;
+  const [checkedFor, setCheckedFor] = useState("");
+  const commercial = declared || checkedFor === key;
+  const enabled = status === "ads" && !!profileNo && /^\d{10}$/.test(expected) && (!campaign || commercial);
+  const [result, setResult] = useState<{ key: string; busy?: boolean; script?: string; error?: string }>();
+  const { busy, script, error } = result?.key === key ? result : {};
+  const attempted = useRef("");
+  const pending = useRef<AbortController | null>(null);
+
+  const prepare = useCallback(async () => {
+    if (!enabled || !profileNo || pending.current) return;
+    const request = new AbortController();
+    pending.current = request;
+    attempted.current = stage;
+    setResult({ key, busy: true });
     try {
-      if (
-        step !== "billing" &&
-        !(await askConfirm({
-          title: "Preparar script para o perfil " + o.profileNo + "?",
-          message:
-            "A conta " +
-            o.customerId +
-            " será conferida no seu Mac. " +
-            (campaign
-              ? "Ao autorizar e executar no Google, será criada uma campanha pausada de R$ 30 por dia em média para " +
-                o.country +
-                ", com destino " +
-                o.page?.link +
-                ". Após ativação, o gasto diário pode chegar a R$ 60."
-              : "Ao autorizar e executar no Google, o script reutiliza ou cria as ações de compra e visualização. A criação pode ativar o acompanhamento de conversões e afetar metas padrão."),
-          confirmLabel: "Conferir conta e preparar",
-        }))
-      )
-        return;
-      const customerId = await openProfile(o.profileNo, o.customerId, step !== "billing");
+      const customerId = await openProfile(profileNo, expected, step !== "billing", request.signal);
+      if (request.signal.aborted) return;
       if (step === "billing") {
-        notify("Conta conferida no perfil " + o.profileNo);
+        setResult({ key });
+        notify("Conta conferida no perfil " + profileNo);
         return;
       }
       const response = await http.post<{ script: string }>(ADS_ENDPOINT, {
         action: "script",
-        cardId: o.id,
+        cardId: id,
         step,
-        version: view.version,
+        version,
         customerId,
         confirmed: true,
         commercial,
         dailyBudget,
       });
-      setScript(response.script);
+      if (!request.signal.aborted) setResult({ key, script: response.script });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Confira a conta no AdsPower.");
+      if (!request.signal.aborted)
+        setResult({ key, error: err instanceof Error ? err.message : "Confira a conta no AdsPower." });
     } finally {
-      setBusy(false);
+      if (pending.current === request) pending.current = null;
     }
-  }
+  }, [enabled, profileNo, stage, key, expected, step, id, version, commercial]);
+
+  useEffect(() => {
+    // Adiar até a montagem estável evita abrir duas abas no StrictMode.
+    const timer = automatic && enabled ? setTimeout(() => {
+      if (attempted.current !== stage) void prepare();
+    }, 0) : undefined;
+    return () => {
+      clearTimeout(timer);
+      pending.current?.abort();
+      pending.current = null;
+    };
+  }, [automatic, enabled, prepare, stage]);
   return (
     <div className="ads-box">
       <h3>AdsPower · Perfil {o.profileNo}</h3>
-      {step !== "billing" && <p>Autorize e execute o script na conta conferida. A prévia não conclui a etapa.</p>}
+      {step === "goals" && (
+        <p>
+          O script reutiliza ou cria as conversões de compra e visualização. Isso pode alterar as metas padrão da conta.
+        </p>
+      )}
       {campaign && (
+        <p>
+          O script cria uma campanha pausada para {o.country} com destino {o.page?.link}. Após ativação, a média será
+          de R$ {dailyBudget} por dia, com gasto diário de até R$ {dailyBudget * 2}.
+        </p>
+      )}
+      {declared && <input type="hidden" name="commercial" value="on" />}
+      {campaign && !declared && (
         <label className="ads-check">
           <input
             type="checkbox"
             name="commercial"
             required
+            disabled={busy}
             checked={commercial}
             onChange={(e) => {
-              setCommercial(e.target.checked);
-              setScript("");
+              setCheckedFor(e.target.checked ? key : "");
+              setResult(undefined);
             }}
           />
           O anúncio é comercial e não contém propaganda política da União Europeia.
         </label>
       )}
-      <button
-        type="button"
-        disabled={busy || (campaign && !commercial)}
-        className="btn gap-2"
-        onClick={() => void prepare()}
-      >
-        {busy ? "Conferindo…" : step === "billing" ? "Conferir no AdsPower" : "Abrir Scripts e preparar código"}
-        <ArrowUpRight size={15} />
-      </button>
+      {busy ? (
+        <p role="status">
+          {step === "billing" ? "Conferindo a conta no AdsPower…" : "Conferindo a conta e preparando o script…"}
+        </p>
+      ) : !script && (
+        <button type="button" disabled={!enabled} className="btn gap-2" onClick={() => void prepare()}>
+          {error ? "Tentar novamente" : step === "billing" ? "Conferir no AdsPower" : "Abrir Scripts e preparar código"}
+          <ArrowUpRight size={15} />
+        </button>
+      )}
       {error && (
         <p role="alert" className="text-red text-sm">
           {error}
@@ -122,7 +158,7 @@ export function ProfileAction({ view, step }: { view: AdsView; step: "goals" | "
       )}
       {script && (
         <>
-          <p>Na aba Scripts, clique em +, crie um script, substitua o exemplo pelo código, autorize e execute uma vez.</p>
+          <p>Na aba Scripts, clique em +, crie um script, cole o código, autorize e execute uma vez. A prévia não gera comprovante.</p>
           <button
             type="button"
             className="btn gap-2"
@@ -144,13 +180,20 @@ export function ProfileAction({ view, step }: { view: AdsView; step: "goals" | "
       )}
       {step !== "billing" && (
         <label>
-          Resultado da execução
+          {automatic ? "Cole o resultado para avançar automaticamente" : "Resultado da execução"}
           <textarea
+            key={key}
             name="receipt"
             required
             className="input"
             rows={2}
             maxLength={1500}
+            onInput={(event) => {
+              if (!automatic || !enabled || busy || error || (event.nativeEvent as InputEvent).inputType !== "insertFromPaste")
+                return;
+              const field = event.currentTarget;
+              if (matchesReceipt(field.value, id, expected, step)) field.form?.requestSubmit();
+            }}
             placeholder="Cole somente a linha ONERUNDRED: dos registros do Google Ads."
           />
         </label>

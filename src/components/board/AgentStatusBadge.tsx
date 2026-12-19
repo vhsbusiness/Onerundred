@@ -3,6 +3,7 @@ import { AGENT_LABEL, type AgentStatus } from "@/lib/agent-types";
 
 const badges = {
   ads: { tone: "pill-blue", icon: Bot },
+  adsQueued: { tone: "pill-blue", icon: Clock },
   adsBusy: { tone: "pill-blue", icon: Clock },
   draft: { tone: "", icon: Bot },
   queued: { tone: "pill-blue", icon: Clock },

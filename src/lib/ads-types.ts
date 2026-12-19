@@ -25,6 +25,9 @@ export type AdsPage = {
 };
 export type AdsOrder = {
   id: string;
+  automatic?: boolean;
+  commercial?: boolean;
+  mp4Ready?: boolean;
   profileNo?: string;
   product: string;
   country: string;

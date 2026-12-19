@@ -77,6 +77,7 @@ export default function AgentCenter({ initial, viewerId }: { initial: AgentOverv
   );
   const state = offline ? "Sem conexão" : summary ? AGENT_LABEL[summary] : "Em espera";
   const adsState = data.tasks.some(t => t.status === "adsBusy") ? AGENT_LABEL.adsBusy :
+    data.tasks.some(t => t.status === "adsQueued") ? AGENT_LABEL.adsQueued :
     data.tasks.some(t => t.status === "ads") && !summary ? "Google Ads · Sua vez" : state;
   const pending = data.tasks.filter((t) => t.status !== "done");
   const colors = tab === "colors";

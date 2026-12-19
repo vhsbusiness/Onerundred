@@ -1,7 +1,18 @@
 import { ApiError, json, readBody, withAdmin } from "@/lib/api";
-import { adsConfig, adsScript, advanceAds, createAds, getAds, profileLogo, startProfileVideo } from "@/lib/ads-jobs";
+import {
+  adsConfig,
+  adsScript,
+  advanceAds,
+  createAds,
+  getAds,
+  profileLogo,
+  runQueuedAds,
+  startProfileVideo,
+} from "@/lib/ads-jobs";
+import { after } from "next/server";
 import { addDomains, setDomainEnabled } from "@/lib/ads-domains";
 import { shortText } from "@/lib/organizer-input";
+import { readAdsVideo } from "@/lib/ads-video-store";
 
 export const GET = withAdmin(async (user, req: Request) => {
   const id = new URL(req.url).searchParams.get("cardId");
@@ -54,12 +65,14 @@ export const POST = withAdmin(async (user, req: Request) => {
     if (typeof body.enabled !== "boolean") throw new ApiError(400, "Confira a permissão do domínio.");
     return json(await setDomainEnabled(user.id, shortText(body.domainId, "domínio"), body.enabled));
   }
-  if (body.action === "profileLogo" || body.action === "profileVideo") {
+  if (body.action === "profileLogo" || body.action === "profileVideo" || body.action === "downloadVideo") {
     const id = shortText(body.cardId, "ordem");
     const logo = body.action === "profileLogo";
     const { bytes, version } = logo
       ? { bytes: await profileLogo(user.id, id, body), version: "" }
-      : await startProfileVideo(user.id, id, body);
+      : body.action === "downloadVideo"
+        ? { bytes: await readAdsVideo(user.id, id), version: "" }
+        : await startProfileVideo(user.id, id, body);
     return new Response(new Uint8Array(bytes), {
       headers: {
         "Content-Type": logo ? "image/png" : "video/mp4",
@@ -77,8 +90,16 @@ export const POST = withAdmin(async (user, req: Request) => {
       )
     )
       throw new ApiError(400, "Use o perfil do AdsPower e um modelo do Easefy. O endereço será sorteado.");
-    return json(await createAds(user.id, body), { status: 201 });
   }
   if (body.action === "script") return json(await adsScript(user.id, shortText(body.cardId, "ordem"), body));
-  return json(await advanceAds(user.id, shortText(body.cardId, "ordem"), body));
+  const view =
+    body.action === "create"
+      ? await createAds(user.id, body)
+      : await advanceAds(user.id, shortText(body.cardId, "ordem"), body);
+  if (view.status === "adsQueued") {
+    after(() =>
+      runQueuedAds(user.id, view.order.id).catch(() => console.error("Falha ao iniciar a etapa de Google Ads.")),
+    );
+  }
+  return json(view, { status: body.action === "create" ? 201 : 200 });
 });

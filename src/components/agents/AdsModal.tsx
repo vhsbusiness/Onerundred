@@ -95,7 +95,17 @@ function Model({ config, selected }: { config: AdsConfig; selected?: string }) {
     </label>
   );
 }
-function Brief({ config: c, manage }: { config: AdsConfig; manage: () => void }) {
+function AutomaticNotice() {
+  return (
+    <p className="text-xs leading-relaxed text-ink-2">
+      Ao iniciar, o agente cria e publica a página, configura o DNS e gera um vídeo após a tarefa do canal. A foto usa
+      saldo do Easefy (mínimo de US$ 1 disponível). O MP4 custa cerca de US$ 0,70 no Google Cloud. A campanha será
+      criada pausada.
+    </p>
+  );
+}
+
+function Brief({ config: c, manage, busy }: { config: AdsConfig; manage: () => void; busy: boolean }) {
   const count = c.domains.filter((d) => d.state === "available").length;
   return (
     <div className="ads-columns">
@@ -167,15 +177,18 @@ function Brief({ config: c, manage }: { config: AdsConfig; manage: () => void })
       </div>
       <div className="space-y-3">
         <Connections config={c} />
-        <p className="text-xs leading-relaxed text-ink-2">
-          {!count
-            ? "Cadastre um domínio para começar."
-            : !c.easefy
-              ? "Conecte o catálogo de páginas do Easefy para continuar."
-              : "Preparar a ordem reserva um domínio sem custo. A campanha será criada pausada."}
-        </p>
-        <button className="btn btn-primary w-full min-h-11" disabled={!count || !c.easefy}>
-          Preparar ordem <ChevronRight size={16} />
+        <AutomaticNotice />
+        {(!count || !c.easefy || !c.godaddy) && (
+          <p className="text-xs text-orange">
+            {!count
+              ? "Cadastre um domínio para começar."
+              : !c.easefy
+                ? "Conecte o catálogo do Easefy."
+                : "Conecte a GoDaddy para configurar o domínio."}
+          </p>
+        )}
+        <button className="btn btn-primary w-full min-h-11" disabled={!count || !c.easefy || !c.godaddy}>
+          {busy ? "Conferindo o perfil…" : "Criar e iniciar ordem"} <ChevronRight size={16} />
         </button>
       </div>
     </div>
@@ -198,7 +211,8 @@ export function AdsModal({ initialId, campaigns = [], onClose, onChanged }: Prop
   const entries = o ? orderSteps(o) : [];
   const cloud = useApi && !o?.videoId;
   const localScript = !!o?.profileNo && (step === "goals" || step === "campaign");
-  const poll = !!o?.poll || view?.status === "adsBusy" || (step === "channel" && !!o?.channelTask);
+  const processing = view?.status === "adsBusy" || view?.status === "adsQueued";
+  const poll = !!o?.poll || processing || (step === "channel" && !!o?.channelTask);
   const fetchId = useRef(0);
   useEffect(() => {
     const request = ++fetchId.current;
@@ -227,21 +241,29 @@ export function AdsModal({ initialId, campaigns = [], onClose, onChanged }: Prop
   useEffect(() => {
     if (!poll || !id || busy) return;
     let off = false;
-    const timer = setInterval(() => {
-      if (document.hidden || locked.current) return;
+    let fetching = false;
+    const update = () => {
+      if (document.hidden || locked.current || fetching) return;
+      fetching = true;
       const request = ++fetchId.current;
       http
         .get<AdsView>(detailUrl(id))
         .then((v) => {
           if (!off && fetchId.current === request) setView(v);
         })
-        .catch(() => {});
-    }, 6000);
+        .catch(() => {})
+        .finally(() => {
+          fetching = false;
+        });
+    };
+    const timer = setInterval(update, processing ? 2500 : 6000);
+    document.addEventListener("visibilitychange", update);
     return () => {
       off = true;
       clearInterval(timer);
+      document.removeEventListener("visibilitychange", update);
     };
-  }, [id, poll, busy]);
+  }, [id, poll, busy, processing]);
 
   async function downloadLogo() {
     if (!view || busy || locked.current) return;
@@ -268,9 +290,10 @@ export function AdsModal({ initialId, campaigns = [], onClose, onChanged }: Prop
   }
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (locked.current || busy || domainsOpen) return;
+    if (locked.current || busy || domainsOpen || processing) return;
     const data = new FormData(event.currentTarget);
-    const action = !o ? "create" : editing ? "edit" : step;
+    const start = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "automate";
+    const action = !o ? "create" : start ? "automate" : editing ? "edit" : step;
     if (!action || (o?.profileNo && action === "video")) return;
     locked.current = true;
     setBusy(true);
@@ -281,6 +304,9 @@ export function AdsModal({ initialId, campaigns = [], onClose, onChanged }: Prop
       const upload = file instanceof File && file.size > 0;
       const fields = Object.fromEntries(data);
       delete fields.videoFile;
+      // Confere o perfil antes da reserva. Um login pendente não consome domínio nem saldo.
+      if (action === "create") fields.detectedId = await openProfile(String(fields.profileNo), "");
+      if (action === "automate" && o?.profileNo) fields.profileNo = o.profileNo;
       if (o?.profileNo && action === "account") {
         fields.detectedId = await openProfile(o.profileNo, o.customerId);
         fields.profileNo = o.profileNo;
@@ -363,8 +389,9 @@ export function AdsModal({ initialId, campaigns = [], onClose, onChanged }: Prop
           cardId: id,
           version: view?.version,
           priority: Number(fields.priority),
-          confirmed: !!confirmText || localScript,
-          confirmCost: (action === "page" || payVideo) && !!confirmText,
+          automatic: action === "create" || start,
+          confirmed: action === "create" || start || !!confirmText || localScript,
+          confirmCost: action === "create" || start || ((action === "page" || payVideo) && !!confirmText),
           cloud: payVideo,
           retryChecked: fields.retryChecked === "on",
           target: o?.page?.target,
@@ -471,9 +498,9 @@ export function AdsModal({ initialId, campaigns = [], onClose, onChanged }: Prop
           <p role="status">{error ? "Reabra a ordem para tentar de novo." : "Carregando ordem…"}</p>
         ) : (
           <form onSubmit={submit} key={id + step + editing}>
-            <fieldset disabled={busy || view?.status === "adsBusy"} className="min-w-0">
+            <fieldset disabled={busy || processing} className="min-w-0">
               {!o || !view ? (
-                <Brief config={config} manage={() => setDomainsOpen(true)} />
+                <Brief config={config} manage={() => setDomainsOpen(true)} busy={busy} />
               ) : (
                 <div className="ads-columns">
                   <div className="min-w-0 space-y-4">
@@ -483,6 +510,7 @@ export function AdsModal({ initialId, campaigns = [], onClose, onChanged }: Prop
                         {o.account || (o.profileNo ? "Perfil " + o.profileNo : o.customerId)}
                       </span>
                       <span className="pill">R$ 30/dia em média</span>
+                      {o.automatic && !paused && <span className="pill pill-blue">Automático</span>}
                       {paused && <span className="pill pill-green">Pausada</span>}
                     </div>
                     <p className="text-sm text-ink-2 [overflow-wrap:anywhere]">
@@ -530,7 +558,7 @@ export function AdsModal({ initialId, campaigns = [], onClose, onChanged }: Prop
                         <section className="ads-box">
                           <div className="flex items-center justify-between">
                             <h3>Textos da campanha</h3>
-                            {!o.page && (
+                            {!o.page && !processing && (
                               <button className="btn btn-ghost text-xs" type="button" onClick={() => setEditing(true)}>
                                 Editar
                               </button>
@@ -559,6 +587,14 @@ export function AdsModal({ initialId, campaigns = [], onClose, onChanged }: Prop
                           <ProfileAction key={step} step={step} view={view} />
                         )}
                         {step === "page" && <Model config={config} selected={o.modelId} />}
+                        {!o.automatic && o.profileNo && !poll && ["page", "dns", "publish"].includes(step ?? "") && (
+                          <section className="ads-box">
+                            <AutomaticNotice />
+                            <button className="btn btn-primary" type="submit" value="automate">
+                              Continuar no automático
+                            </button>
+                          </section>
+                        )}
                         {step === "dns" && (
                           <p className="text-sm">
                             CNAME · {o.domain} → {o.page?.target}
@@ -569,7 +605,10 @@ export function AdsModal({ initialId, campaigns = [], onClose, onChanged }: Prop
                             <h3>Criar canal do YouTube</h3>
                             <p>
                               Use o mesmo e-mail do Google Ads no perfil {o.profileNo} do AdsPower. Depois, conclua a
-                              tarefa no seu quadro para liberar o vídeo.
+                              tarefa no seu quadro.{" "}
+                              {o.automatic
+                                ? "O agente vai gerar o vídeo assim que você concluir."
+                                : "Após a conclusão, o vídeo será liberado."}
                             </p>
                             {o.channelTask && !o.channelBlocked && (
                               <a
@@ -670,7 +709,14 @@ export function AdsModal({ initialId, campaigns = [], onClose, onChanged }: Prop
                           </div>
                         )}
                         {step === "billing" && (
-                          <div className="space-y-3">
+                          <div
+                            className="space-y-3"
+                            onChange={(event) => {
+                              if (!o.automatic || !(event.target instanceof HTMLInputElement)) return;
+                              const form = event.target.form;
+                              if (event.target.checked && form?.checkValidity()) form.requestSubmit();
+                            }}
+                          >
                             {!o.profileNo && <Out url="https://ads.google.com/aw/overview">Conferir no Google Ads</Out>}
                             <p className="text-xs text-ink-2">
                               Confira as ações de compra e visualização, instale e teste as tags no site. Informe o
@@ -684,6 +730,17 @@ export function AdsModal({ initialId, campaigns = [], onClose, onChanged }: Prop
                               <input type="checkbox" required name="tagsReady" /> Testei as tags. Somente pedidos reais
                               contam como compras.
                             </label>
+                            {o.automatic && (
+                              <label className="ads-check">
+                                <input type="checkbox" required name="commercial" /> O anúncio é comercial e não contém
+                                propaganda política da União Europeia.
+                              </label>
+                            )}
+                            {o.automatic && (
+                              <p className="text-xs text-ink-2">
+                                Ao marcar os três itens, o agente prepara o script da campanha pausada.
+                              </p>
+                            )}
                           </div>
                         )}
                         {!o.profileNo && step === "campaign" && (
@@ -695,21 +752,26 @@ export function AdsModal({ initialId, campaigns = [], onClose, onChanged }: Prop
                         <p role="status" className="text-sm text-ink-2">
                           {busy ? "Processando…" : view.message}
                         </p>
-                        {step && !profileVideo && (step !== "channel" || !o.channelTask || o.channelBlocked) && (
-                          <button className="btn btn-primary min-h-11 w-full" disabled={gated || !!o.poll}>
-                            {localScript
-                              ? "Registrar resultado do Google Ads"
-                              : step === "account" && o.profileNo
-                                ? "Abrir perfil e conferir conta"
-                                : o.poll
-                                  ? "Conferindo automaticamente…"
-                                  : step === "video"
-                                    ? cloud
-                                      ? "Revisar geração e envio"
-                                      : "Continuar com o vídeo"
-                                    : titles[step]}
-                          </button>
-                        )}
+                        {step &&
+                          !processing &&
+                          !profileVideo &&
+                          (step !== "channel" || !o.channelTask || o.channelBlocked) && (
+                            <button className="btn btn-primary min-h-11 w-full" disabled={gated || !!o.poll}>
+                              {localScript
+                                ? "Registrar resultado do Google Ads"
+                                : o.automatic && step === "billing"
+                                  ? "Continuar com os dados conferidos"
+                                  : step === "account" && o.profileNo
+                                    ? "Abrir perfil e conferir conta"
+                                    : o.poll
+                                      ? "Conferindo automaticamente…"
+                                      : step === "video"
+                                        ? cloud
+                                          ? "Revisar geração e envio"
+                                          : "Continuar com o vídeo"
+                                        : titles[step]}
+                            </button>
+                          )}
                         {gated && <Connections config={config} />}
                       </>
                     )}

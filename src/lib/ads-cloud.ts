@@ -154,7 +154,7 @@ function inlineVideo(result: Fields) {
   return bytes;
 }
 
-/** Somente após a confirmação de custo da etapa de vídeo na ordem. Não envia ao YouTube. */
+/** Custo autorizado ao iniciar a ordem automática ou no cartão manual. Não envia ao YouTube. */
 export async function generateVideo(prompt: string): Promise<{ bytes: Uint8Array; mimeType: string }> {
   if (typeof prompt !== "string" || !prompt.trim() || prompt.length > 8000 || prompt.includes("\0"))
     throw new ApiError(400, "Informe um roteiro de vídeo de até 8.000 caracteres.");

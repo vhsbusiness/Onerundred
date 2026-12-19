@@ -1144,3 +1144,177 @@ test("Canal · permite baixar a logo, exige confirmação de custo e preserva o 
   assert.equal(api.upload.mock.callCount()+api.video.mock.callCount(),0);
   assert.equal(nextStep((await ad.read()).order),"video");
 });
+
+const automaticBrief = { profileNo: "119", automatic: true, confirmed: true, confirmCost: true };
+const detectedAccount = { profileNo: "119", detectedId: "0123456789" };
+
+test("Automático · da conta ao canal, continua no servidor sem repetir cobranças ou consultar outros perfis", async t => {
+  const api = mockAdsNetwork(t);
+  const { id } = await setup();
+  const branch = await adsBranch(id);
+  const ad = await adsTask(id, { ...automaticBrief, branchId: branch.id });
+  assert.equal(ad.initial.order.automatic, true);
+  await refreshAds();
+  assert.equal(api.page.mock.callCount(), 0);
+  assert.equal((await ad.send("account", { ...detectedAccount, profileNo: "120" })).status, "ads");
+  await refreshAds();
+  assert.equal(api.page.mock.callCount(), 0);
+  const queued = await ad.send("account", detectedAccount);
+  assert.equal(queued.status, "adsQueued");
+  await assert.rejects(ad.send("page", { confirmCost: true }), { status: 409 });
+  api.page.mock.mockImplementationOnce(async () => ({page:{...adPage,pending:"SSL"}}), 1);
+  await Promise.all([refreshAds(), lib("ads-jobs").runQueuedAds(id, ad.id)]);
+  assert.equal(api.page.mock.callCount(), 2);
+  assert.equal(api.dns.mock.callCount(), 1);
+  assert.equal(api.dns.mock.calls[0].arguments[0].host, ad.initial.order.domain);
+  const pending = await ad.read();
+  assert.equal(pending.order.poll, "publish");
+  assert.equal(pending.order.channelTask, undefined);
+  const waiting = await ad.poll();
+  assert.equal(nextStep(waiting.order), "channel");
+  assert.ok(waiting.order.channelTask);
+  assert.deepEqual(api.page.mock.calls.map(c=>c.arguments[1]), ["create","publish","publish"]);
+  assert.equal(api.account.mock.callCount(), 0);
+  assert.equal(api.upload.mock.callCount(), 0);
+  assert.equal(await prisma.agentStep.count({where:{jobId:ad.id}}), 1);
+  assert.equal(await prisma.mindNode.count({where:{parentId:waiting.order.rootId}}), 5);
+});
+
+test("Automático · falha na criação ou interrupção não reenvia o pedido e bloqueio do domínio impede o gasto", async t => {
+  const api = mockAdsNetwork(t);
+  const { id } = await setup();
+  const ad = await adsTask(id, automaticBrief);
+  await ad.send("account", detectedAccount);
+  api.page.mock.mockImplementationOnce(async () => {throw Error("timeout");});
+  await refreshAds();
+  await refreshAds();
+  assert.equal(api.page.mock.callCount(), 1);
+  assert.equal((await ad.read()).status, "ads");
+  assert.equal(nextStep((await ad.read()).order), "page");
+  const lost = await adsTask(id, automaticBrief);
+  await lost.send("account", detectedAccount);
+  await prisma.agentJob.update({where:{cardId:lost.id},data:{status:"adsBusy",updatedAt:new Date(Date.now()-660_000)}});
+  await refreshAds();
+  assert.equal((await lost.read()).status, "ads");
+  const blocked = await adsTask(id, automaticBrief);
+  await blocked.send("account", detectedAccount);
+  await lib("ads-domains").setDomainEnabled(id, blocked.initial.order.domainId, false);
+  await refreshAds();
+  await refreshAds();
+  assert.equal((await blocked.read()).status, "ads");
+  assert.equal(api.page.mock.callCount(), 1);
+  assert.equal(api.dns.mock.callCount(), 0);
+});
+
+test("Automático · preserva ordens antigas, só inicia a escolhida e exige a versão atual", async t => {
+  const api = mockAdsNetwork(t);
+  const { id } = await setup();
+  await assert.rejects(adsTask(id, { ...automaticBrief, confirmCost:false }), {status:400});
+  const ad = await adsTask(id, { profileNo:"119" });
+  const saved = await ad.send("account", detectedAccount);
+  await refreshAds();
+  assert.equal(api.page.mock.callCount(),0);
+  await assert.rejects(ad.send("automate", { ...automaticBrief, version:ad.initial.version }),{status:409});
+  await assert.rejects(ad.send("automate", { ...automaticBrief, profileNo:"120" }),{status:409});
+  assert.equal((await ad.read()).version, saved.version);
+  assert.equal((await ad.send("automate", automaticBrief)).status,"adsQueued");
+  await refreshAds();
+  assert.deepEqual(api.page.mock.calls.map(c=>c.arguments[1]),["create","publish"]);
+  await refreshAds();
+  await refreshAds();
+});
+
+test("Automático · conclui a tarefa do canal, salva um MP4 e aguarda o link sem enviar ao YouTube", async t => {
+  const api=mockAdsNetwork(t);
+  const {id}=await setup();
+  const ad=await adsTask(id,automaticBrief);
+  const bytes = Buffer.from("0123ftyp00000000moovmdatvide");
+  t.mock.method(lib("ads-cloud"),"cloudConfigured",()=>true);
+  const generate=t.mock.method(lib("ads-cloud"),"generateVideo",async()=>({bytes,mimeType:"video/mp4"}));
+  await ad.send("account",detectedAccount);
+  for(let i=0;i<4;i++) await refreshAds();
+  const wait=await ad.read();
+  assert.equal(generate.mock.callCount(),0);
+  assert.equal(nextStep(wait.order),"channel");
+  await repo.completeCard(id,wait.order.channelTask.cardId);
+  for(let i=0;i<3;i++) await refreshAds();
+  assert.equal(generate.mock.callCount(),1);
+  const ready=await ad.read();
+  assert.equal(ready.order.mp4Ready,true);
+  assert.equal(ready.status,"ads");
+  assert.equal(nextStep(ready.order),"video");
+  assert.deepEqual(Buffer.from(await lib("ads-video-store").readAdsVideo(id,ad.id)),bytes);
+  assert.equal(api.upload.mock.callCount()+api.video.mock.callCount(),0);
+  const binding={profileNo:"119",customerId:"0123456789",confirmed:true};
+  await assert.rejects(startProfileVideo(id,ad.id,{...binding,confirmCost:true,retryChecked:true,version:ready.version}),{status:409});
+  const next=await ad.send("video",{...binding,manual:true,videoId:"https://youtu.be/"+adVideo.videoId});
+  assert.equal(nextStep(next.order),"goals");
+  const receipt=fields=>"ONERUNDRED:"+JSON.stringify({customerId:binding.customerId,orderId:ad.id,...fields});
+  await ad.send("goals",{confirmed:true,receipt:receipt({action:"goals",purchase:"1234",pageView:"5678"})});
+  await refreshAds();
+  assert.equal(nextStep((await ad.read()).order),"billing");
+  const billing=await ad.send("billing",{paymentReady:true,tagsReady:true,commercial:true});
+  assert.equal(billing.order.commercial,true);
+  assert.equal(generate.mock.callCount(),1);
+  assert.equal(api.campaign.mock.callCount(),0);
+  assert.equal((await ad.send("campaign",{confirmed:true,dailyBudget:30,receipt:receipt({action:"campaign",campaignId:"1234",status:"PAUSED"})})).status,"done");
+});
+
+test("Automático · se o Cloud perde a resposta, o agente não repete a geração", async t => {
+  mockAdsNetwork(t);
+  const {id}=await setup();
+  const ad=await adsTask(id,automaticBrief);
+  t.mock.method(lib("ads-cloud"),"cloudConfigured",()=>true);
+  const generate=t.mock.method(lib("ads-cloud"),"generateVideo",async()=>{throw Error("timeout");});
+  await ad.send("account",detectedAccount);
+  for(let i=0;i<3;i++) await refreshAds();
+  await repo.completeCard(id,(await ad.read()).order.channelTask.cardId);
+  for(let i=0;i<4;i++) await refreshAds();
+  const failed=await ad.read();
+  assert.equal(failed.status,"ads");
+  assert.equal(failed.order.uploadPending,true);
+  assert.equal(failed.order.mp4Ready,undefined);
+  assert.equal(nextStep(failed.order),"video");
+  assert.equal(generate.mock.callCount(),1);
+});
+
+test("Automático · uma única ordem com conta detectada entra na fila e registra as duas primeiras etapas", async t => {
+  const api = mockAdsNetwork(t);
+  const { id } = await setup();
+  const branch = await adsBranch(id);
+  await assert.rejects(adsTask(id,{...automaticBrief, detectedId:"sem ID"}), {status:409});
+  const ad = await adsTask(id,{...automaticBrief,...detectedAccount,branchId:branch.id});
+  assert.equal(ad.initial.status,"adsQueued");
+  assert.equal(ad.initial.order.customerId,detectedAccount.detectedId);
+  assert.deepEqual(ad.initial.order.complete,["brief","account"]);
+  assert.equal(await prisma.mindNode.count({where:{parentId:ad.initial.order.rootId}}),2);
+  await refreshAds();
+  assert.equal(nextStep((await ad.read()).order),"channel");
+  assert.deepEqual(api.page.mock.calls.map(c=>c.arguments[1]),["create","publish"]);
+});
+
+test("Automático · um vídeo demorado não bloqueia outras ordens na fila", async t => {
+  mockAdsNetwork(t);
+  const {id}=await setup();
+  const first=await adsTask(id,{...automaticBrief,...detectedAccount});
+  await refreshAds();
+  const ready=await first.read();
+  const started=Promise.withResolvers(), release=Promise.withResolvers();
+  t.mock.method(lib("ads-cloud"),"cloudConfigured",()=>true);
+  t.mock.method(lib("ads-cloud"),"generateVideo",async()=>{
+    started.resolve();
+    await release.promise;
+    return upload;
+  });
+  await repo.completeCard(id,ready.order.channelTask.cardId);
+  const slow=refreshAds();
+  try {
+    await started.promise;
+    const other=await adsTask(id,{...automaticBrief,...detectedAccount,profileNo:"120"});
+    await refreshAds();
+    assert.equal(nextStep((await other.read()).order),"channel");
+  } finally {
+    release.resolve();
+    await slow;
+  }
+});

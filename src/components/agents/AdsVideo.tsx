@@ -11,8 +11,8 @@ type Props = {
   onBusy: (busy: boolean) => void;
 };
 
-type Material = "profileLogo" | "profileVideo";
-const mime = { profileLogo: "image/png", profileVideo: "video/mp4" };
+type Material = "profileLogo" | "profileVideo" | "downloadVideo";
+const mime = { profileLogo: "image/png", profileVideo: "video/mp4", downloadVideo: "video/mp4" };
 
 function videoLink(value: string) {
   if (!URL.canParse(value)) return false;
@@ -73,7 +73,13 @@ function download(blob: Blob, fileName: string) {
 
 export async function downloadProfileLogo(view: AdsView) {
   const { id, profileNo, customerId } = view.order;
-  const { blob } = await getMaterial("profileLogo", { cardId: id, profileNo, customerId, version: view.version, confirmed: true });
+  const { blob } = await getMaterial("profileLogo", {
+    cardId: id,
+    profileNo,
+    customerId,
+    version: view.version,
+    confirmed: true,
+  });
   download(blob, "perfil-" + profileNo + "-logo.png");
 }
 
@@ -92,7 +98,12 @@ function CopyText({ label, value }: { label: string; value: string }) {
         <p className="mb-1 text-xs text-ink-2">{label}</p>
         <p className="select-text whitespace-pre-line [overflow-wrap:anywhere]">{value}</p>
       </div>
-      <button type="button" className="btn btn-ghost shrink-0" onClick={copy} aria-label={"Copiar " + label.toLowerCase()}>
+      <button
+        type="button"
+        className="btn btn-ghost shrink-0"
+        onClick={copy}
+        aria-label={"Copiar " + label.toLowerCase()}
+      >
         <Copy size={14} aria-hidden /> Copiar
       </button>
     </div>
@@ -120,16 +131,16 @@ export function ProfileVideo({ view, cloudReady, onUpdated, onBusy }: Props) {
   const retry = !!o.uploadPending || uncertain;
   const valid = videoLink(link.trim());
 
-  async function run(action: Material | "video") {
+  async function run(action: Material | "video", videoUrl = link.trim()) {
     if (lock.current || disabled) return;
     const generating = action === "profileVideo";
-    const fileName = "perfil-" + o.profileNo + (generating ? "-video.mp4" : "-logo.png");
-    if (generating && mp4) {
+    const fileName = "perfil-" + o.profileNo + (action === "profileLogo" ? "-logo.png" : "-video.mp4");
+    if (action === "downloadVideo" && mp4) {
       download(mp4, fileName);
       return;
     }
-    if (generating && (!cloudReady || !o.page?.prompt || o.videoId)) return;
-    if (action === "video" && (!valid || !checked)) return;
+    if (generating && (!cloudReady || !o.page?.prompt || o.videoId || o.mp4Ready)) return;
+    if (action === "video" && (!videoLink(videoUrl) || (!o.automatic && !checked))) return;
 
     lock.current = true;
     setError("");
@@ -158,21 +169,32 @@ export function ProfileVideo({ view, cloudReady, onUpdated, onBusy }: Props) {
       }
       if (action === "video") {
         setProgress("Salvando o link…");
-        const next = await http.post<AdsView>(ADS_ENDPOINT, { ...binding, action, manual: true, videoId: link.trim() });
+        const next = await http.post<AdsView>(ADS_ENDPOINT, { ...binding, action, manual: true, videoId: videoUrl });
         if (mounted.current) onUpdated(next);
         return;
       }
-      setProgress(generating ? "Gerando o vídeo de 10 segundos…" : "Baixando o logo…");
+      setProgress(
+        generating
+          ? "Gerando o vídeo de 10 segundos…"
+          : action === "downloadVideo"
+            ? "Baixando o MP4…"
+            : "Baixando o logo…",
+      );
       requested = generating;
       const { blob, version } = await getMaterial(action, {
         ...binding,
         ...(generating && { confirmCost: true, retryChecked: retry }),
       });
       if (!mounted.current) return;
-      if (generating) {
+      if (generating || action === "downloadVideo") {
         setMp4(blob);
         if (version)
-          onUpdated({ ...view, version, order: { ...o, uploadPending: true }, message: "Publique o vídeo e salve o link." });
+          onUpdated({
+            ...view,
+            version,
+            order: { ...o, uploadPending: false, mp4Ready: true },
+            message: "Publique o vídeo e salve o link.",
+          });
       }
       download(blob, fileName);
       if (generating && !version) throw new Error("O vídeo foi gerado, mas a versão da ordem não foi recebida.");
@@ -208,18 +230,26 @@ export function ProfileVideo({ view, cloudReady, onUpdated, onBusy }: Props) {
           <button
             type="button"
             className="btn min-h-11"
-            disabled={disabled || (!mp4 && (!cloudReady || !o.page?.prompt))}
-            onClick={() => void run("profileVideo")}
+            disabled={disabled || (!o.mp4Ready && !mp4 && (!cloudReady || !o.page?.prompt))}
+            onClick={() => void run(o.mp4Ready || mp4 ? "downloadVideo" : "profileVideo")}
           >
-            {mp4 ? <Download size={15} aria-hidden /> : <Video size={15} aria-hidden />}
-            {mp4 ? "Baixar MP4 novamente" : retry ? "Gerar outro MP4" : "Gerar e baixar MP4"}
+            {o.mp4Ready || mp4 ? <Download size={15} aria-hidden /> : <Video size={15} aria-hidden />}
+            {disabled && !progress && !o.mp4Ready
+              ? "Preparando MP4…"
+              : mp4
+                ? "Baixar MP4 novamente"
+                : o.mp4Ready
+                  ? "Baixar MP4"
+                  : retry
+                    ? "Gerar outro MP4"
+                    : "Gerar e baixar MP4"}
           </button>
         )}
       </div>
       {!o.videoId && (
         <p className="text-xs text-ink-2">
-          {mp4
-            ? "Você pode baixar este vídeo sem novo custo enquanto o cartão estiver aberto."
+          {mp4 || o.mp4Ready
+            ? "O MP4 está salvo nesta ordem. Você pode baixar novamente sem nova cobrança."
             : !cloudReady
               ? "Conecte o Google Cloud para gerar o vídeo. Se já publicou, cole o link abaixo."
               : !o.page?.prompt
@@ -227,7 +257,7 @@ export function ProfileVideo({ view, cloudReady, onUpdated, onBusy }: Props) {
                 : "Google Cloud · 10 segundos em 720p · cerca de US$ 0,70 por geração."}
         </p>
       )}
-      {retry && !mp4 && !o.videoId && (
+      {retry && !mp4 && !o.videoId && !o.mp4Ready && view.status === "ads" && (
         <p className="text-xs text-orange">Confira seus downloads. Gerar outro vídeo pode ter novo custo.</p>
       )}
       <CopyText label="Título do vídeo" value={o.videoTitle} />
@@ -235,6 +265,8 @@ export function ProfileVideo({ view, cloudReady, onUpdated, onBusy }: Props) {
       <div className="grid gap-3 border-t border-line pt-3">
         <p className="text-sm text-ink-2">
           Publique o vídeo no YouTube Studio pelo perfil {o.profileNo} do AdsPower e cole o link aqui.
+          {o.automatic &&
+            " Use o canal da conta e um vídeo público ou não listado de 10 segundos. Ao colar o link, o agente avança."}
         </p>
         <label>
           Link do vídeo no YouTube
@@ -247,20 +279,28 @@ export function ProfileVideo({ view, cloudReady, onUpdated, onBusy }: Props) {
             value={link}
             aria-invalid={!!link.trim() && !valid}
             onChange={(e) => {
+              const url = e.target.value.trim();
               setLink(e.target.value);
               setChecked(false);
               setError("");
+              if (o.automatic && (e.nativeEvent as InputEvent).inputType === "insertFromPaste" && videoLink(url))
+                void run("video", url);
             }}
             onKeyDown={(e) => {
               if (e.key === "Enter") e.preventDefault();
             }}
           />
         </label>
-        {link.trim() && !valid && <p className="text-xs text-red">Cole o link de compartilhamento do vídeo ou Short.</p>}
-        <label className="ads-check">
-          <input type="checkbox" disabled={!valid} checked={checked} onChange={(e) => setChecked(e.target.checked)} />
-          Conferi que o canal é da mesma conta do Google Ads e que o vídeo tem 10 segundos e está público ou não listado.
-        </label>
+        {link.trim() && !valid && (
+          <p className="text-xs text-red">Cole o link de compartilhamento do vídeo ou Short.</p>
+        )}
+        {!o.automatic && (
+          <label className="ads-check">
+            <input type="checkbox" disabled={!valid} checked={checked} onChange={(e) => setChecked(e.target.checked)} />
+            Conferi que o canal é da mesma conta do Google Ads e que o vídeo tem 10 segundos e está público ou não
+            listado.
+          </label>
+        )}
         {error && (
           <p role="alert" className="text-sm text-red">
             {error}
@@ -272,7 +312,7 @@ export function ProfileVideo({ view, cloudReady, onUpdated, onBusy }: Props) {
         <button
           type="button"
           className="btn btn-primary min-h-11 w-full"
-          disabled={disabled || !checked || !valid}
+          disabled={disabled || (!o.automatic && !checked) || !valid}
           onClick={() => void run("video")}
         >
           Salvar link e continuar
