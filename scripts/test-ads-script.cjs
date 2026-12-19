@@ -264,7 +264,7 @@ function connection(start, finish = { ok: true }) {
   const fetch = (url, options) => {
     const body = JSON.parse(options.payload);
     requests.push({ url, options: structuredClone(options), body });
-    const result = body.action === "start" ? start : finish;
+    const result = body.action === "start" ? start : typeof finish === "function" ? finish(body) : finish;
     if (result instanceof Error) throw result;
     return {
       getResponseCode: () => typeof result === "number" ? result : 200,
@@ -545,4 +545,127 @@ test("Ativação autorizada · somente a campanha, grupo e anúncio conferidos, 
   sim.run(script,again);
   assert.equal(sim.batches.length,1);
   assert.equal(again.requests.at(-1).body.action,"finish");
+});
+
+const sameScriptOrder = { ...beforeGoals, autoActivate: true, automatic: true, commercial: true };
+const activationGrant = { ...keys, runToken: "A".repeat(43), campaignId: "789", dailyBudget: 30, ...pageTag };
+
+async function singleScript({ order = sameScriptOrder, stage = "both", grant = activationGrant,
+  beforeActivation, first, last = { ok: true } } = {}) {
+  const plan = automaticCampaignPlan(order, await logo());
+  const script = buildAutomaticAdsScript(order, ticket);
+  const sim = simulator(stage === "both" ? { actions: [] } : {});
+  const api = connection({ ...session, stage, plan: stage === "goals" ? undefined : plan }, body => {
+    if (body.status === "PAUSED") {
+      sim.state.launch = launchData(plan);
+      beforeActivation?.(sim.state);
+      if (first !== undefined) return first;
+    }
+    if (body.action === "failed" || body.status === "ENABLED") return last;
+    return { ok: true, activation: grant };
+  });
+  return { ...sim, requests: api.requests, execute: () => sim.run(script, api) };
+}
+
+test("Ativação no mesmo script · dois comprovantes, um início e uma nova conferência do Google Ads", async () => {
+  const s = await singleScript();
+  s.execute();
+  assert.deepEqual(s.requests.map(r => r.body), [
+    { ...binding, action: "start", ticket },
+    { ...binding, action: "finish", runToken, purchase: "100", pageView: "200", campaignId: "789", status: "PAUSED", ...pageTag },
+    { ...binding, action: "finish", runToken: activationGrant.runToken, purchase: "100", pageView: "200", campaignId: "789", status: "ENABLED" },
+  ]);
+  assert.equal(s.requests[2].options.headers.Authorization, "Bearer " + activationGrant.runToken);
+  assert.deepEqual(s.batches.map(r => r.batch.length), [2, 7, 3]);
+  assert.equal(s.calls.filter(r => r.query.includes("conversion_action.tag_snippets")).length, 2);
+  assert.equal(s.calls.filter(r => r.query.includes("FROM customer ")).length, 2);
+  assert.equal(s.state.launch.campaign[0].campaign.status, "ENABLED");
+  assert.deepEqual(s.logs, []);
+});
+
+test("Ativação no mesmo script · exige a escolha local explícita, etapa conjunta e autorização do servidor", async () => {
+  const paused = await singleScript({ first: { ok: true } });
+  paused.execute();
+  assert.equal(paused.requests.length, 2);
+  assert.equal(paused.state.launch.campaign[0].campaign.status, "PAUSED");
+  for (const opts of [
+    ...[{ autoActivate: undefined }, { autoActivate: false }, { autoActivate: "true" },
+      { commercial: false }, { automatic: false }].map(patch => ({ order: { ...sameScriptOrder, ...patch } })),
+    { stage: "campaign", order: { ...sameScriptOrder, ...source } }, { stage: "goals" },
+  ]) {
+    const s = await singleScript(opts);
+    assert.throws(s.execute);
+    assert.ok(!s.batches.some(r => r.batch.some(op => op.campaignOperation?.update)));
+    assert.deepEqual(s.requests.at(-1).body, { ...binding, action: "failed", runToken: activationGrant.runToken });
+  }
+});
+
+test("Ativação no mesmo script · bloqueia autorização divergente ou conta, meta, tag e orçamento alterados", async () => {
+  const changes = [
+    state => state.currency = "USD", state => state.customerId = "123-000-0099", state => state.preview = true,
+    state => state.customer.currencyCode = "USD", state => state.actions = [goals[1]], state => state.tags = [],
+    state => state.launch.campaign[0].campaignBudget.amountMicros = "35000000",
+    state => state.launch.ad_group_ad[0].adGroupAd.ad.finalUrls = ["https://outra.exemplo.test/store"],
+  ];
+  for (const opts of [
+    ...[{ customerId: "9999999999" }, { orderId: "ads-outra" }, { campaignId: "101" },
+      { campaignId: 789 }, { dailyBudget: 60 }, { dailyBudget: "30" }, { pageViewConversionId: "11" },
+      { pageViewLabel: "outro" }].map(patch => ({ grant: { ...activationGrant, ...patch } })),
+    ...changes.map(beforeActivation => ({ beforeActivation })),
+  ]) {
+    const s = await singleScript(opts);
+    assert.throws(s.execute);
+    assert.deepEqual(s.batches.map(r => r.batch.length), [2, 7]);
+    assert.deepEqual(s.requests.map(r => r.body.action), ["start", "finish", "failed"]);
+    assert.deepEqual(s.requests[2].body, { ...binding, action: "failed", runToken: activationGrant.runToken });
+    assert.equal(s.requests[2].options.headers.Authorization, "Bearer " + activationGrant.runToken);
+    assert.deepEqual(s.logs, []);
+  }
+});
+
+test("Ativação no mesmo script · token inválido ou resposta perdida não repete operações ou comprovantes", async () => {
+  for (const patch of [
+    ...[ticket, runToken, "x".repeat(42), null].map(value => ({ grant: { ...activationGrant, runToken: value } })),
+    { first: new Error(runToken) }, { first: { ok: false, activation: activationGrant } },
+    { last: new Error(activationGrant.runToken) }, { last: 503 }, { last: { ok: false } },
+  ]) {
+    const s = await singleScript(patch);
+    assert.throws(s.execute, e => !e.message.includes(activationGrant.runToken));
+    const sentActivation = patch.last !== undefined;
+    assert.deepEqual(s.batches.map(r => r.batch.length), sentActivation ? [2, 7, 3] : [2, 7]);
+    assert.deepEqual(s.requests.map(r => r.body.action), sentActivation ? ["start", "finish", "finish"] : ["start", "finish"]);
+    assert.deepEqual(s.logs, []);
+  }
+  const failed = await singleScript({ beforeActivation: s => s.failed = true, last: 502 });
+  assert.throws(failed.execute);
+  assert.deepEqual(failed.requests.map(r => r.body.action), ["start", "finish", "failed"]);
+  assert.deepEqual(failed.batches.map(r => r.batch.length), [2, 7, 3]);
+});
+
+test("Retomada com PageView · somente a ordem automática aprovada pode prescindir do aceite manual", async () => {
+  const o = {
+    ...sameScriptOrder, ...source, complete: [...source.complete.filter(s => s !== "billing"), "campaign"],
+    activationFlow: true, pageViewInstalled: true, campaign: { id: "789", status: "PAUSED" },
+  };
+  const image = await logo();
+  const plan = { ...automaticCampaignPlan(o, image), ...pageTag, campaignId: "789" };
+  const script = buildAutomaticAdsScript(o, ticket);
+  const sim = simulator({ launch: launchData(plan) });
+  const api = connection({ ...session, stage: "activate", plan });
+  sim.run(script, api);
+  assert.equal(sim.batches.length, 1);
+  assert.equal(sim.batches[0].batch.length, 3);
+  assert.deepEqual(api.requests.at(-1).body, {
+    ...binding, action: "finish", runToken, campaignId: "789", status: "ENABLED", purchase: "100", pageView: "200",
+  });
+  assert.throws(() => buildAdsScript(o, "campaign", image));
+  for (const patch of [
+    { autoActivate: false }, { automatic: undefined }, { commercial: false }, { pageViewInstalled: false },
+    { activationFlow: false }, { campaign: { id: "789", status: "ENABLED" } }, { campaign: undefined },
+    { activationApproval: { ...approvedOrder.activationApproval, campaignId: "321" } },
+    { complete: [...o.complete, "activate"] }, ...["goals","campaign"].map(k => ({ complete: o.complete.filter(x => x !== k) })),
+  ]) {
+    assert.throws(() => buildAutomaticAdsScript({ ...o, ...patch }, ticket));
+    assert.throws(() => automaticCampaignPlan({ ...o, ...patch }, image));
+  }
 });

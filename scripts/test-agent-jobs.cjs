@@ -1576,11 +1576,11 @@ test("Fim da atividade · erro de push preserva o sininho e inatividade inicial 
   assert.equal((await listAgentAlerts(id)).unread,1);
 });
 
-async function adsAtChannel(t) {
+async function adsAtChannel(t,extra={}) {
   const api = mockAdsNetwork(t);
   const {id}=await setup();
   const branch=await adsBranch(id);
-  const ad=await adsTask(id,{...automaticBrief,branchId:branch.id});
+  const ad=await adsTask(id,{...automaticBrief,...extra,branchId:branch.id});
   await ad.send("account", detectedAccount);
   await refreshAds();
   const wait=await ad.read();
@@ -1623,8 +1623,8 @@ test("Excluir ordem Ads · não libera uma reserva em execução e respeita o bl
   assert.equal((await prisma.card.findUnique({where:{id:wait.order.channelTask.cardId}})).archivedAt,null);
 });
 
-async function adsAtRun(t) {
-  const {id,ad,wait,api,branch}=await adsAtChannel(t);
+async function adsAtRun(t,extra={}) {
+  const {id,ad,wait,api,branch}=await adsAtChannel(t,extra);
   await repo.completeCard(id,wait.order.channelTask.cardId);
   await refreshAds();
   const identity={cardId:ad.id,customerId:detectedAccount.detectedId,profileNo:detectedAccount.profileNo};
@@ -1708,11 +1708,129 @@ test("Conector Ads · só a ordem correta resgata e inicia uma vez, sem credenci
   await assert.rejects(prepare());
 });
 
+const autoReceipt = {purchase:"500",pageView:"600",campaignId:"700",status:"PAUSED",pageViewConversionId:"801",pageViewLabel:"Pv_900"};
+const autoOptions = {autoActivate:true,dailyBudget:30};
+test("Ativação direta · a criação e o PageView antecedem um segundo comprovante no mesmo script",async t=>{
+  const {ad,prepare,claim,call,tag}=await adsAtRun(t,autoOptions);
+  const first=await prepare();
+  const start=await call("start",await claim(first));
+  assert.equal(start.stage,"both");
+  const creation={...autoReceipt,runToken:start.runToken};
+  await assert.rejects(call("finish",{...creation,status:"ENABLED"}));
+  assert.equal(tag.mock.callCount(),0);
+  const {activation}=await call("finish",creation);
+  assert.equal(tag.mock.callCount(),1);
+  assert.equal(activation.orderId,ad.id);
+  assert.equal(activation.customerId,first.customerId);
+  assert.match(activation.runToken,/^[\w-]{43}$/);
+  assert.notEqual(activation.runToken,start.runToken);
+  assert.equal(activation.dailyBudget,30);
+  assert.equal(activation.campaignId,"700");
+  assert.equal(activation.pageViewLabel,"Pv_900");
+  assert.equal(activation.pageViewConversionId,"801");
+  const view=await ad.read();
+  assert.equal(view.status,"adsBusy");
+  assert.equal(view.order.pageViewInstalled,true);
+  assert.equal(view.order.campaign.status,"PAUSED");
+  assert.equal(view.order.complete.includes("billing"),false);
+  assert.equal(view.order.activationApproval,undefined);
+  assert.equal(nextStep(view.order),"activate");
+  assert.ok(!JSON.stringify(view).includes(activation.runToken));
+  await assert.rejects(call("finish",creation));
+  const enabled={purchase:"500",pageView:"600",status:"ENABLED",campaignId:"700",runToken:activation.runToken};
+  await assert.rejects(call("finish",{...enabled,campaignId:"701"}));
+  await assert.rejects(call("finish",{...enabled,status:"PAUSED"}));
+  await call("finish",enabled);
+  await assert.rejects(call("finish",enabled));
+  const done=await ad.read();
+  assert.equal(done.status,"done");
+  assert.equal(done.order.campaign.status,"ENABLED");
+  assert.equal(done.order.complete.includes("billing"),false);
+});
+test("Ativação direta · sem PageView não ativa, a recuperação reaproveita a mesma campanha",async t=>{
+  const {id,ad,prepare,claim,call,tag,run}=await adsAtRun(t,autoOptions);
+  tag.mock.mockImplementationOnce(async()=>{throw Error("falha simulada")});
+  const start=await call("start",await claim(await prepare()));
+  const receipt=await call("finish",{...autoReceipt,runToken:start.runToken});
+  assert.equal(receipt.activation,undefined);
+  const blocked=await ad.read();
+  assert.equal(blocked.status,"ads");
+  assert.equal(blocked.order.campaign.status,"PAUSED");
+  await assert.rejects(prepare());
+  const ready=await run.retryPageView(id,{cardId:ad.id,version:blocked.version});
+  assert.equal(ready.order.pageViewInstalled,true);
+  assert.equal(nextStep(ready.order),"activate");
+  const resumed=await call("start",await claim(await prepare()));
+  assert.equal(resumed.stage,"activate");
+  assert.equal(resumed.plan.campaignId,"700");
+});
+test("Ativação direta · ignora sinal de ativação na retomada de uma ordem manual e rejeita orçamento divergente",async t=>{
+  const {prepare,claim,call,ad}=await adsAtRun(t);
+  const start=await call("start",await claim(await prepare(autoOptions)));
+  const result=await call("finish",{...autoReceipt,runToken:start.runToken,autoActivate:true});
+  assert.equal(result.activation,undefined);
+  assert.equal(nextStep((await ad.read()).order),"billing");
+  const {id}=await setup();
+  await assert.rejects(adsTask(id,{...automaticBrief,autoActivate:true,dailyBudget:300}),{status:400});
+});
+
+test("Conector Ads · recupera a falha antiga de envio sem liberar falha posterior ao início",async t=>{
+  const {ad,prepare,call,claim}=await adsAtRun(t);
+  const data={...(await ad.read()).order,commercial:true,executionError:true};
+  const save=message=>prisma.agentJob.update({where:{cardId:ad.id},data:{options:JSON.stringify(data),message}});
+  await save("O Google Ads não confirmou a operação. Confira a conta e o resultado antes de tentar novamente.");
+  assert.equal((await ad.read()).order.executionError,true);
+  await save("Confira o conector, o perfil e a autorização do Google antes de tentar novamente.");
+  assert.equal((await ad.read()).order.executionError,undefined);
+  const start=await call("start",await claim(await prepare()));
+  assert.equal(start.stage,"both");
+});
+
+test("Conector Ads · falha antes do envio permite retomar em outra aba uma única vez",async t=>{
+  const {id,ad,prepare,claim,run,call}=await adsAtRun(t);
+  const grant=await prepare();
+  await assert.rejects(run.connectorFailed(await user(),{...grant,code:"busy"}));
+  const attempts=await Promise.allSettled([1,2].map(()=>run.connectorFailed(id,{...grant,code:"unavailable"})));
+  assert.equal(attempts.filter(x=>x.status==="fulfilled").length,1);
+  const retry=attempts.find(x=>x.status==="fulfilled").value;
+  const view=await ad.read();
+  assert.equal(retry.version,view.version);
+  assert.ok(retry.retryAfterMs>=2000);
+  assert.equal(view.order.executionError,undefined);
+  assert.equal(view.status,"ads");
+  await assert.rejects(claim(grant));
+  const next=await prepare({version:retry.version});
+  const session=await claim(next);
+  const result=await run.connectorFailed(id,{...next,code:"uncertain"});
+  assert.equal(result.pending,true);
+  assert.equal((await ad.read()).status,"adsBusy");
+  const start=await call("start",session);
+  await assert.rejects(run.connectorFailed(id,{...next,code:"unavailable"}));
+  assert.equal(start.stage,"both");
+});
+
+test("Conector Ads · identidade, permissão e erros persistentes de editor não disparam novas abas sem limite",async t=>{
+  const {id,ad,prepare,claim,run,call}=await adsAtRun(t);
+  for (const code of ["identity","authorization"]) {
+    const grant=await prepare();
+    if (code==="authorization") await claim(grant);
+    assert.equal((await run.connectorFailed(id,{...grant,code})).retryAfterMs,undefined);
+    assert.equal((await ad.read()).order.executionError,true);
+  }
+  for(let i=0;i<3;i++){
+    const grant=await prepare(),session=await claim(grant);
+    const result=await run.connectorFailed(id,{...grant,code:"editor"});
+    assert.equal(!!result.retryAfterMs,i<2);
+    await assert.rejects(call("start",session));
+  }
+  assert.equal((await ad.read()).order.executionError,true);
+});
+
 test("Conector Ads · não repete operação sem retorno, expira e revoga autorizações antigas",async t=>{
   const {id,ad,prepare,claim,call,run}=await adsAtRun(t);
   const grant=await prepare();
   const session=await claim(grant);
-  await run.connectorFailed(id,grant);
+  await run.connectorFailed(id,{...grant,code:"authorization"});
   assert.equal((await ad.read()).order.executionError,true);
   await assert.rejects(call("start",session));
   const grant2=await prepare();
@@ -1726,8 +1844,14 @@ test("Conector Ads · não repete operação sem retorno, expira e revoga autori
   await prisma.agentJob.update({where:{cardId:ad.id},data:{updatedAt:new Date(Date.now()-660_000)}});
   await assert.rejects(call("claim",expired));
   await refreshAds();
-  assert.equal((await ad.read()).order.executionError,true);
+  assert.equal((await ad.read()).order.executionError,undefined);
   assert.equal((await ad.read()).order.run,undefined);
+  await assert.rejects(claim(expired));
+  const running=await call("start",await claim(await prepare()));
+  await prisma.agentJob.update({where:{cardId:ad.id},data:{updatedAt:new Date(Date.now()-660_000)}});
+  await refreshAds();
+  assert.equal((await ad.read()).order.executionError,true);
+  await assert.rejects(call("failed",{runToken:running.runToken}));
 });
 
 

@@ -27,6 +27,10 @@ const numeric = (v: unknown): v is string => typeof v === "string" && /^[1-9]\d{
 function binding(order: AdsOrder) {
   return { cardId: order.id, customerId: order.customerId, profileNo: order.profileNo };
 }
+function autoActivation(o: AdsOrder) {
+  return o.autoActivate === true && o.automatic === true && o.activationFlow === true &&
+    o.commercial === true && !o.activationApproval && dailyBudget === 30;
+}
 function stageFor(o: AdsOrder): Stage {
   if (!o.profileNo || !/^\d{10}$/.test(o.customerId) || !o.videoId || !o.page?.link ||
       o.videoSource !== "manual" || !o.complete.includes("channel") || !o.complete.includes("video") ||
@@ -35,8 +39,9 @@ function stageFor(o: AdsOrder): Stage {
   if (step === "goals" && !o.campaign) return "both";
   if (step === "campaign" && !o.campaign && o.complete.includes("billing")) return "campaign";
   if (step === "activate" && o.activationFlow && o.commercial && o.pageViewInstalled &&
-      o.campaign?.status === "PAUSED" && o.activationApproval?.campaignId === o.campaign.id &&
-      o.activationApproval.dailyBudget === dailyBudget && o.complete.includes("billing")) return "activate";
+      o.campaign?.status === "PAUSED" && o.complete.includes("campaign") && o.complete.includes("goals") &&
+      (autoActivation(o) || (o.activationApproval?.campaignId === o.campaign.id &&
+        o.activationApproval.dailyBudget === dailyBudget && o.complete.includes("billing")))) return "activate";
   throw invalid();
 }
 
@@ -58,6 +63,7 @@ export async function prepareRun(userId: string, input: Input) {
     run: { phase: "connector", stage, key: digest(ticket) },
   };
   delete o.executionError;
+  delete o.retryAt;
   const updatedAt = new Date(version);
   const saved = await prisma.agentJob.updateMany({
     where: { ...task(userId, o.id), status: "ads", updatedAt },
@@ -93,10 +99,12 @@ async function findRun(input: Input, key: string, fromConnector = false) {
 
 type Session = Awaited<ReturnType<typeof findRun>>;
 async function transition({ where, order }: Session, message: string, status = "adsBusy") {
+  const updatedAt = later(where.updatedAt);
   const saved = await prisma.agentJob.updateMany({
-    where, data: { status, message, options: JSON.stringify(order), updatedAt: later(where.updatedAt) },
+    where, data: { status, message, options: JSON.stringify(order), updatedAt },
   });
   if (saved.count !== 1) throw invalid();
+  return updatedAt.toISOString();
 }
 
 async function stop(session: Session, message: string) {
@@ -111,7 +119,31 @@ export async function connectorFailed(userId: string, input: Input) {
   const current = await findRun(input, digest(input.ticket), true);
   // Uma desconexão local nunca invalida um script que já iniciou no Google.
   if (current.userId !== userId || current.run.phase === "running") throw denied();
-  return stop(current, "Confira o conector, o perfil e a autorização do Google antes de tentar novamente.");
+  const { order: o, run } = current;
+  const code = input.code;
+  // A resposta HTTP pode se perder depois do clique. O ticket do editor precisa
+  // continuar válido até o callback de início. Nenhuma nova chamada nesta fase.
+  if (run.phase === "editor" && code !== "editor" && code !== "authorization" && code !== "identity")
+    return { pending: true };
+  const transient = run.phase === "connector" && (code === "busy" || code === "unavailable" || code === "uncertain");
+  const beforeClick = code === "editor";
+  if (o.automatic && run.stage !== "activate" && !o.campaign &&
+      (transient || (beforeClick && (o.connectorRetries ?? 0) < 2))) {
+    if (beforeClick) o.connectorRetries = (o.connectorRetries ?? 0) + 1;
+    const retryAfterMs = code === "busy" ? 5000 : beforeClick ? 12_000 : 30_000;
+    o.retryAt = Date.now() + retryAfterMs;
+    delete o.run;
+    const version = await transition(current, beforeClick
+      ? "O editor não abriu. Tentando novamente no AdsPower…"
+      : "Aguardando o conector e o AdsPower no Mac. A retomada é automática.", "ads");
+    return { version, retryAfterMs };
+  }
+  const message = code === "identity" ? "Confira a conta selecionada no perfil. A conta da ordem não foi confirmada."
+    : code === "authorization" ? "O Google Ads pediu autorização. Conceda o acesso no perfil da ordem."
+    : code === "editor" ? "O editor do Google Ads não ficou disponível. Confira o perfil e os avisos na aba de scripts."
+    : "Não foi possível validar o pedido no conector. Confira o perfil no AdsPower.";
+  await stop(current, message);
+  return { message };
 }
 
 async function start(session: Session) {
@@ -124,7 +156,7 @@ async function start(session: Session) {
   const runToken = secret();
   o.run = { key: digest(runToken), phase: "running", stage: run.stage };
   const activating = run.stage === "activate";
-  if (activating && (!o.pageViewTag || !o.activationApproval)) throw invalid();
+  if (activating && (!o.pageViewTag || (!autoActivation(o) && !o.activationApproval))) throw invalid();
   await transition(session, activating ? "Ativando a campanha autorizada no Google Ads." :
     "Conferindo conversões e criando a campanha pausada no Google Ads.");
   return {
@@ -138,9 +170,10 @@ async function start(session: Session) {
 
 // Salva o ID da campanha antes da chamada ao Easefy. Uma nova tentativa de instalar
 // a tag não passa pelo conector e nunca cria outra campanha.
-async function applyTag(userId: string, o: PrivateOrder, updatedAt: Date) {
+async function applyTag(userId: string, o: PrivateOrder, updatedAt: Date, continueScript = false) {
   const where = { ...task(userId, o.id), updatedAt, status: "adsBusy" };
   let message: string;
+  let activation;
   try {
     await assertDomain(userId, o);
     if (!o.pageViewTag) throw invalid();
@@ -148,14 +181,26 @@ async function applyTag(userId: string, o: PrivateOrder, updatedAt: Date) {
     o.pageViewInstalled = true;
     delete o.executionError;
     message = "Campanha pausada e PageView configurado no Easefy. Confira pagamento e tags antes de ativar.";
+    if (autoActivation(o) && o.campaign && stageFor(o) === "activate") {
+      message = "PageView instalado no Easefy. Ativando a campanha no Google Ads.";
+      if (continueScript) {
+        const runToken = secret();
+        o.run = { phase: "running", stage: "activate", key: digest(runToken) };
+        activation = {
+          runToken, campaignId: o.campaign.id, customerId: o.customerId, orderId: o.id,
+          dailyBudget, pageViewConversionId: o.pageViewTag.conversionId, pageViewLabel: o.pageViewTag.label,
+        };
+      }
+    }
   } catch {
     o.executionError = true;
     message = "Campanha pausada. O Easefy não confirmou o PageView. Tente novamente apenas a configuração da página.";
   }
   const saved = await prisma.agentJob.updateMany({
-    where, data: { status: "ads", message, options: JSON.stringify(o), updatedAt: later(updatedAt) },
+    where, data: { status: activation ? "adsBusy" : "ads", message, options: JSON.stringify(o), updatedAt: later(updatedAt) },
   });
   if (!saved.count) throw invalid();
+  return activation;
 }
 
 export async function retryPageView(userId: string, input: Input) {
@@ -190,6 +235,7 @@ async function finish(session: Session, input: Input) {
     o.pageViewTag = { conversionId: pageViewConversionId, label: pageViewLabel };
   }
   delete o.run;
+  delete o.connectorRetries;
   delete o.executionError;
   o.purchase = purchase;
   o.pageView = pageView;
@@ -220,7 +266,10 @@ async function finish(session: Session, input: Input) {
       await tx.card.update({ where: { id: o.id }, data: { listId: list.id, position: (last._max.position ?? -1) + 1, completedAt: new Date() } });
     }
   });
-  if (!done) await applyTag(userId, o, updatedAt);
+  if (!done) {
+    const activation = await applyTag(userId, o, updatedAt, run.stage === "both");
+    if (activation) return { ok: true, activation };
+  }
   return { ok: true };
 }
 

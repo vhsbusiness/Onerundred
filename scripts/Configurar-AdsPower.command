@@ -69,7 +69,7 @@ mv "$work/$label.plist" "$plist"
 rmdir "$work"
 launchctl bootstrap "$domain" "$plist"
 for attempt in {1..30}; do
-  if curl -fsS --noproxy '*' --max-time 1 -X OPTIONS http://127.0.0.1:3218/open \
+  if curl -fsS --noproxy '*' --max-time 1 -X OPTIONS http://127.0.0.1:3218/execute \
     -H 'Origin: https://app.onerundred.com' -H 'Access-Control-Request-Method: POST' \
     -H 'Access-Control-Request-Headers: content-type, x-onerundred-local' >/dev/null 2>&1; then
     print "Conector ativo. Mantenha o AdsPower aberto e escolha o perfil no Onerundred."

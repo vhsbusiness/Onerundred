@@ -1,7 +1,7 @@
-// Somente na aba criada pelo conector. O controlador permanece no mesmo documento.
-// O código é um argumento de texto enviado uma vez ao editor, nunca uma expressão.
+// O controlador permanece na aba e no documento criados pelo conector.
+// O código é enviado uma vez como texto, nunca como uma expressão.
 function editorController(expected, customerOnPage) {
-  let stage = "create", openedMenu = false, inserted, editor;
+  let stage = "create", openedMenu = false, checked, inserted, editor, menuPage, runPage, polls = 0;
   const visible = el => el.getClientRects().length > 0 && !el.closest?.('[inert], [aria-hidden="true"]');
   const all = selector => [...document.querySelectorAll(selector)].filter(visible);
   const label = el => (el.getAttribute("aria-label") || el.getAttribute("title") || el.innerText || "")
@@ -10,14 +10,35 @@ function editorController(expected, customerOnPage) {
   const editors = () => all('.CodeMirror, .monaco-editor, .ace_editor, textarea[aria-label], textarea[data-language="javascript"]')
     .filter(el => !el.parentElement?.closest(".CodeMirror, .monaco-editor, .ace_editor"))
     .filter(el => el.tagName !== "TEXTAREA" || /^(?:script|script editor|editor de script|código do script|script code|javascript)$/i.test(label(el)));
-  const commands = () => all('button, [role="button"], [role="menuitem"], material-button, material-fab')
-    .filter(el => !el.closest?.('tr, [role="row"], .CodeMirror, .monaco-editor, .ace_editor'));
+  const actions = 'button, [role="button"], [role="menuitem"], material-button, material-fab, material-menu-item, material-select-dropdown-item, material-dropdown-select-item, material-list-item';
+  const commands = () => all(actions).filter(el =>
+    !el.closest?.('tr, [role="row"], nav, [role="navigation"], .CodeMirror, .monaco-editor, .ace_editor'));
+  const unique = nodes => nodes.filter(el => !nodes.some(other => other !== el && el.contains?.(other)));
+  const page = () => location.href + "\n" + document.title;
+  // Somente na barra da lista de scripts, nunca no filtro, numa linha ou no menu global.
+  function isAdd(el) {
+    const name = label(el);
+    if (/^(?:add (?:a )?script|create (?:a )?script|adicionar (?:um )?(?:novo )?script|criar (?:um )?script|open create menu|abrir menu de criação)$/i.test(name)) return true;
+    if (!/^scripts?\s*[-–]/i.test(document.title.trim()) ||
+        !el.closest?.('[role="toolbar"], material-fab, .fab, .mat-fab, [class*="toolbar"], [class*="action-bar"], [class*="fab-button"]') ||
+        el.closest?.('form, [role="search"], [role="menu"], [class*="filter"]')) return false;
+    if (/^(?:add|adicionar|criar|create|novo|new|\+|add_circle)$/i.test(name)) return true;
+    if (name) return false;
+    const icon = el.querySelector?.('material-icon, mat-icon, .material-icons, .material-symbols-outlined');
+    return /^(?:add|add_circle|\+)$/i.test(icon?.textContent?.trim() || "") ||
+      !!el.querySelector?.('[data-icon="add"], [aria-label="+"], [icon="add"]');
+  }
   function accountMatches() {
+    if (checked) {
+      const same = checked.page === page() && Date.now() < checked.until;
+      checked = undefined;
+      return same ? "" : "identity";
+    }
     const id = customerOnPage(openedMenu, "editor");
     if (id === "menu-opened") openedMenu = true;
-    if (!id || id === "menu-opened") return "wait";
+    if (!id || id === "menu-opened") return "account";
     openedMenu = false;
-    return id === expected ? "" : "invalid";
+    return id === expected ? "" : "identity";
   }
   function model(node) {
     if (node.CodeMirror) return node.CodeMirror;
@@ -46,95 +67,146 @@ function editorController(expected, customerOnPage) {
     return !!location.hash || [...query].some(([k, v]) =>
       /^(?:id|script|script[-_]?id)$/i.test(k) && !["", "0", "-1", "new"].includes(v));
   }
+  function confirmation(dialogs) {
+    // Jamais procurar "Executar" outra vez na página. Somente o botão do
+    // diálogo identificado e vinculado ao clique anterior nesta mesma aba.
+    if (!dialogs.length) return ++polls < 6 ? "confirm" : "submitted";
+    if (dialogs.length !== 1 || runPage !== page() || editor.isConnected === false ||
+        !sameText(model(editor).getValue(), inserted)) return "uncertain";
+    const dialog = dialogs[0];
+    const heading = dialog.getAttribute("aria-label") || dialog.querySelector?.('[role="heading"], h1, h2, h3')?.innerText || "";
+    if (!/^(?:executar (?:o |este )?script|run (?:this |the )?script)\??$/i.test(heading.trim())) return "uncertain";
+    const confirm = unique([...dialog.querySelectorAll(actions)].filter(el =>
+      visible(el) && /^(?:run|run script|executar|executar script)$/i.test(label(el))));
+    if (confirm.length !== 1 || disabled(confirm[0])) return "uncertain";
+    stage = "submitted";
+    confirm[0].click();
+    return "submitted";
+  }
   return function step(input) {
     if (location.origin !== "https://ads.google.com" || location.hostname !== "ads.google.com" ||
-        !/^\/aw\/bulk\/scripts\/(?:management|edit|create|new|editor)\/?$/.test(location.pathname) ||
-        hasExistingId()) return "invalid";
+        !/^\/aw\/bulk\/scripts\/(?:management|edit(?:\/new)?|create|new|editor)\/?$/.test(location.pathname) ||
+        hasExistingId()) return "editor";
     if (input !== undefined) {
-      if (stage !== "blank" || !editor || inserted) return "invalid";
+      if (stage !== "blank" || !editor || inserted) return "editor";
       inserted = input;
+    }
+    // O seletor da conta também pode ser um diálogo. Feche só o que abrimos
+    // e aguarde a barra reaparecer antes de interagir com o editor.
+    if (openedMenu) {
+      const account = accountMatches();
+      if (account) return account;
+      checked = { page: page(), until: Date.now() + 3000 };
+      return "wait";
     }
     const list = /\/management\/?$/.test(location.pathname);
     const buttons = commands();
-    const auth = buttons.some(el =>
-      /^(?:(?:authorize|authorise|autorizar)(?: (?:now|agora|script|o script))?|grant access|conceder acesso)$/i.test(label(el)));
+    const auth = [...buttons, ...all('a, [role="link"]')].some(el =>
+      /^(?:(?:authorize|authorise|autorizar)(?: (?:now|agora|script|o script|o acesso|acesso))?|grant access|conceder acesso)$/i.test(label(el)));
     const dialogs = all('[role="dialog"], [role="alertdialog"], dialog[open]');
-    if (dialogs.length) return auth ? "authorize" : "invalid";
+    if (auth) return "authorize";
+    if (stage === "confirm") return confirmation(dialogs);
+    if (dialogs.length && (stage !== "menu" || dialogs.length !== 1)) return "editor";
+    const nodes = editors();
+    if (stage === "menu" && (!list || nodes.length)) {
+      if (dialogs.length) return "editor";
+      stage = "blank";
+    }
     if (stage === "create" || stage === "menu") {
-      if (!list || editors().length) return "invalid";
-      const fresh = buttons.filter(el => /^(?:new script|novo script|criar novo script|create new script)$/i.test(label(el)));
-      const add = buttons.filter(el =>
-        /^(?:add script|add a script|create script|adicionar script|criar script|adicionar um script|novo script|new script|open create menu|abrir menu de criação)$/i.test(label(el)) ||
-        (el.matches?.('material-fab, [role="button"].fab') && /^(?:add|adicionar|\+)$/i.test(label(el))));
-      const targets = stage === "create" && !fresh.length ? add : fresh;
-      if (targets.length > 1) return "invalid";
+      if (!list || nodes.length) return "editor";
+      const fresh = unique(buttons.filter(el =>
+        /^(?:\+\s*)?(?:new script|novo script|criar (?:um )?novo script|create (?:a )?new script)$/i.test(label(el))));
+      if (dialogs.length && (fresh.length !== 1 || !dialogs[0].contains(fresh[0]))) return "editor";
+      const targets = stage === "create" && !fresh.length ? unique(buttons.filter(isAdd)) : fresh;
+      if (targets.length > 1) return "editor";
       if (!targets.length || disabled(targets[0])) return "wait";
-      const account = accountMatches();
-      if (account) return account;
+      // Abrir o avatar aqui fecharia o menu que acabamos de abrir. A conta
+      // será lida de novo antes de preencher o editor e antes de executar.
+      if (stage === "menu") {
+        if (menuPage !== page()) return "identity";
+      } else {
+        const account = accountMatches();
+        if (account) return account;
+        menuPage = page();
+      }
       stage = fresh.length ? "blank" : "menu";
       targets[0].click();
       return "wait";
     }
-    if (stage === "submitted") return "invalid";
-    const nodes = editors();
-    if (nodes.length > 1 || (editor && nodes[0] !== editor)) return "invalid";
-    if (!nodes.length) return auth ? "authorize" : "wait";
-    if (list && !all('input[aria-label],input[placeholder]').some(el =>
-      /^(?:script name|nome do script)$/i.test(label(el) || el.placeholder))) return "invalid";
+    if (stage === "submitted" || nodes.length > 1 || (editor && nodes[0] !== editor)) return "editor";
+    if (!nodes.length) return "wait";
+    const names = all('input[aria-label],input[placeholder]').filter(el =>
+      /^(?:script name|nome do script)$/i.test(label(el) || el.placeholder));
+    if (list && !names.length) return "wait";
     const target = model(nodes[0]);
-    if (!target || typeof target.getValue !== "function" || typeof target.setValue !== "function") return "invalid";
-    const run = buttons.filter(el =>
-      /^(?:run|run script|run script now|executar|executar script|executar script agora|executar agora)$/i.test(label(el)));
-    if (run.length > 1) return "invalid";
+    if (!target || typeof target.getValue !== "function" || typeof target.setValue !== "function") return "wait";
+    const run = unique(buttons.filter(el =>
+      /^(?:run|run script|run script now|executar|executar script|executar script agora|executar agora)$/i.test(label(el))));
+    if (run.length > 1) return "editor";
     if (stage === "blank") {
-      const names = all('input[aria-label],input[placeholder]').filter(el =>
-        /^(?:script name|nome do script)$/i.test(label(el) || el.placeholder));
       if (names.length > 1 || names.some(el => !/^(?:untitled script|script sem título)?$/i.test(el.value.trim())) ||
-          !/^\s*(?:function\s+main\s*\(\s*\)\s*\{\s*\}\s*;?)?\s*$/.test(target.getValue())) return "invalid";
+          !/^\s*(?:function\s+main\s*\(\s*\)\s*\{\s*\}\s*;?)?\s*$/.test(target.getValue())) return "editor";
       const account = accountMatches();
       if (account) return account;
       if (!editor) {
         editor = nodes[0];
         return "insert";
       }
-      if (!inserted) return "invalid";
+      if (!inserted) return "editor";
       stage = "run";
       target.setValue(inserted);
-      return sameText(target.getValue(), inserted) ? "wait" : "invalid";
+      return sameText(target.getValue(), inserted) ? "wait" : "editor";
     }
-    if (!sameText(target.getValue(), inserted)) return "invalid";
-    if (auth) return "authorize";
+    if (!sameText(target.getValue(), inserted)) return "editor";
     if (!run.length || disabled(run[0])) return "wait";
+    if (stage === "run") {
+      stage = "ready";
+      return "ready";
+    }
     const account = accountMatches();
     if (account) return account;
-    stage = "submitted";
+    runPage = page();
+    stage = "confirm";
     run[0].click();
-    return "submitted";
+    return "confirm";
   };
 }
 
 async function submitNewScript(call, sleep, customerOnPage, { customerId, script }) {
-  const result = await call("Runtime.evaluate", {
-    expression: "(" + editorController.toString() + ")(" + JSON.stringify(customerId) + "," + customerOnPage.toString() + ")",
-    returnByValue: false, silent: true,
-  });
-  const objectId = result?.objectId;
-  if (result?.type !== "function" || typeof objectId !== "string" || !objectId) return false;
-  const deadline = Date.now() + 240_000;
-  let command = "wait", waits = 0;
-  for (let index = 0; index < 300 && Date.now() < deadline; index++) {
-    const reply = await call("Runtime.callFunctionOn", {
-      objectId, functionDeclaration: "function (input) { return this(input); }",
-      arguments: command === "insert" ? [{ value: script }] : [],
-      returnByValue: true, silent: true, userGesture: false,
+  let command = "wait", waits = 0, mayClick = false, clicked = false, sawAuth = false;
+  try {
+    const result = await call("Runtime.evaluate", {
+      expression: "(" + editorController.toString() + ")(" + JSON.stringify(customerId) + "," + customerOnPage.toString() + ")",
+      returnByValue: false, silent: true,
     });
-    command = reply?.value;
-    if (command === "submitted") return true;
-    if (!["wait", "insert", "authorize"].includes(command)) return false;
-    if (command !== "authorize" && ++waits > 60) return false;
-    await sleep(command === "authorize" ? 1000 : 500);
+    const objectId = result?.objectId;
+    if (result?.type !== "function" || typeof objectId !== "string" || !objectId) return "editor";
+    const deadline = Date.now() + 240_000;
+    for (let index = 0; index < 500 && Date.now() < deadline; index++) {
+      const reply = await call("Runtime.callFunctionOn", {
+        objectId, functionDeclaration: "function (input) { return this(input); }",
+        arguments: command === "insert" ? [{ value: script }] : [],
+        returnByValue: true, silent: true, userGesture: false,
+      });
+      command = reply?.value;
+      if (command === "submitted") return command;
+      if (command === "confirm") clicked = true;
+      if (command === "ready") mayClick = true;
+      if (command === "authorize") sawAuth = true;
+      if (!["wait", "insert", "authorize", "account", "ready", "confirm"].includes(command)) {
+        if (clicked || command === "uncertain") return "uncertain";
+        return command === "identity" ? command : "editor";
+      }
+      if (!clicked && !sawAuth && ++waits > 90) break;
+      await sleep(command === "authorize" ? 1000 : 500);
+    }
+  } catch {
+    // Sem resposta do comando capaz de executar, não é seguro repetir.
+    if (mayClick) return "uncertain";
   }
-  return false;
+  if (clicked) return "uncertain";
+  if (command === "account") return "identity";
+  return sawAuth ? "authorization" : "editor";
 }
 
 module.exports = { submitNewScript };

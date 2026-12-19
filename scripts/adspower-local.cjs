@@ -18,9 +18,10 @@ const unavailable = "Confira se o AdsPower está aberto e se a API local e a cha
 const tabFailed = "Não foi possível confirmar a abertura da aba do Google Ads. Confira o perfil no AdsPower.";
 
 class LocalError extends Error {
-  constructor(status, message) {
+  constructor(status, message, code = status >= 500 ? "unavailable" : "invalid") {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -44,7 +45,7 @@ function settings(args) {
 function customerOnPage(openedMenu, mode) {
   if (location.origin !== "https://ads.google.com" || location.hostname !== "ads.google.com" ||
       (mode === "management" ? !/^\/aw\/bulk\/scripts\/management\/?$/.test(location.pathname) :
-        mode === "editor" ? !/^\/aw\/bulk\/scripts\/(?:management|edit|create|new|editor)\/?$/.test(location.pathname) :
+        mode === "editor" ? !/^\/aw\/bulk\/scripts\/(?:management|edit(?:\/new)?|create|new|editor)\/?$/.test(location.pathname) :
           !/^\/aw\/(?:overview|bulk\/scripts\/management)\/?$/.test(location.pathname))) return "";
   const title = document.title;
   if (!/\s-\sGoogle Ads\s*$/.test(title)) return "";
@@ -89,7 +90,7 @@ async function newTab(data, Socket, sleep, destination, execution) {
       (data.debug_port !== undefined && String(data.debug_port) !== match[1])) throw new LocalError(502, tabFailed);
 
   const socket = new Socket(url);
-  let rejectCurrent, sessionId, sequence = 0, opened = false, editing = false;
+  let rejectCurrent, sessionId, sequence = 0, opened = false;
   const failed = () => rejectCurrent?.(new Error());
   socket.onclose = socket.onerror = failed;
   // Um único comando em voo, sempre associado à sessão da aba que acabamos de criar.
@@ -142,10 +143,13 @@ async function newTab(data, Socket, sleep, destination, execution) {
         if (!execution) return value;
         if (value !== execution.customerId) break;
         const script = await execution.claim();
-        editing = true;
         const call = async (method, params) => (await command(method, params)).result;
-        if (!await submitNewScript(call, sleep, customerOnPage, { customerId: value, script })) break;
-        return value;
+        const outcome = await submitNewScript(call, sleep, customerOnPage, { customerId: value, script });
+        if (outcome === "submitted") return value;
+        if (outcome === "identity") break;
+        if (outcome === "authorization") throw new LocalError(409, "Conclua a autorização no próprio Google Ads.", outcome);
+        if (outcome === "uncertain") throw new LocalError(502, "Envio incerto. Aguarde o retorno e confira o histórico no Google Ads antes de repetir.", outcome);
+        throw new LocalError(502, "Não foi possível preparar o novo script. Confira o editor do Google Ads.", "editor");
       }
       await sleep(500);
     }
@@ -155,9 +159,8 @@ async function newTab(data, Socket, sleep, destination, execution) {
     socket.onmessage = socket.onopen = socket.onclose = socket.onerror = null;
     socket.close();
   }
-  if (editing) throw new LocalError(502, "Não foi possível confirmar a execução. Confira o editor e o histórico do Google Ads antes de tentar novamente.");
   if (!opened) throw new LocalError(502, tabFailed);
-  if (execution) throw new LocalError(409, "Não foi possível confirmar a conta da ordem. Confira a conta no Google Ads.");
+  if (execution) throw new LocalError(409, "Não foi possível confirmar a conta da ordem. Confira a conta no Google Ads.", "identity");
 }
 
 async function readBody(stream, max, error, invalid = error) {
@@ -204,7 +207,7 @@ function createConnector(args, { apiKey, request = fetch, Socket = WebSocket, sl
   }
 
   async function claim(order) {
-    const failed = new LocalError(502, "Não foi possível validar o script da ordem no Onerundred. Confira a ordem antes de continuar.");
+    const failed = new LocalError(502, "Não foi possível validar o script da ordem no Onerundred. Confira a ordem antes de continuar.", "editor");
     try {
       const response = await request(PRODUCTION + "/api/agentes/google-ads/execucao", {
         method: "POST", body: JSON.stringify({ action: "claim", ...order }),
@@ -230,7 +233,7 @@ function createConnector(args, { apiKey, request = fetch, Socket = WebSocket, sl
   async function openTab(profileNo, destination, order) {
     if (!validNo(profileNo)) throw new LocalError(400, "Informe o número do perfil como texto.");
     if (!accepts(profileNo)) throw new LocalError(403, "Perfil não autorizado neste conector.");
-    if (busy) throw new LocalError(409, "Aguarde a abertura atual terminar.");
+    if (busy) throw new LocalError(409, "Aguarde a abertura atual terminar.", "busy");
     busy = true;
     try {
       const current = await api(profileNo, "active?profile_no=" + profileNo);
@@ -257,7 +260,8 @@ function createConnector(args, { apiKey, request = fetch, Socket = WebSocket, sl
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("Vary", "Origin");
     res.setHeader("X-Content-Type-Options", "nosniff");
-    function reply(status, body) {
+    function reply(status, body, code = "invalid") {
+      if (status >= 400 && req.url === "/execute") body = { ...body, code };
       if (status >= 400) res.setHeader("Connection", "close");
       res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
       res.end(JSON.stringify(body));
@@ -303,7 +307,7 @@ function createConnector(args, { apiKey, request = fetch, Socket = WebSocket, sl
       const open = req.url === "/scripts" ? openScripts : openAds;
       return reply(200, await open(body.profileNo));
     } catch (error) {
-      if (error instanceof LocalError) return reply(error.status, { error: error.message });
+      if (error instanceof LocalError) return reply(error.status, { error: error.message }, error.code);
       return reply(400, { error: bad });
     }
   }

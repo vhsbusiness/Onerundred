@@ -156,7 +156,38 @@ test("após confirmação, a ativação avança sem novo clique", async () => {
   assert.equal(f.requests.length, 1);
 });
 
-test("falha de conexão ou de identidade libera a reserva e não expõe o ticket", async () => {
+test("automático aguarda a recuperação do conector e retoma mesmo com o cartão fechado",async()=>{
+  let calls=0;
+  const f=fixture("goals",{autoActivate:true},"ads",async()=>++calls===1
+    ? Response.json({code:"busy"},{status:409}) : Response.json(reply));
+  f.view.retryAfterMs=1;
+  f.view.version="v2";
+  const ui=renderToStaticMarkup(f.profile());
+  assert.doesNotMatch(ui,/Criar campanha pausada|Tentar novamente/);
+  const stops=f.effects.map(fn=>fn());
+  await wait(12);
+  stops.forEach(stop=>stop?.());
+  await wait(30);
+  assert.equal(f.requests.length,2);
+  assert.equal(f.posts[1].body.code,"busy");
+  assert.equal(f.posts[2].body.version,"v2");
+  assert.match(renderToStaticMarkup(f.profile()),/confirmação do Google Ads/);
+});
+
+test("em envio incerto o cartão aguarda confirmação sem novo clique ou erro falso",async()=>{
+  const f=fixture("goals",{},"ads",async()=>{throw Error("desconectado")});
+  f.view.pending=true;
+  f.profile();
+  f.effects.forEach(fn=>fn());
+  await wait(10);
+  assert.equal(f.posts[1].body.code,"uncertain");
+  assert.equal(f.requests.length,1);
+  const html=renderToStaticMarkup(f.profile());
+  assert.match(html,/confirmação do Google Ads/);
+  assert.doesNotMatch(html,/Tentar novamente|role="alert"/);
+});
+
+test("falha de conexão ou de identidade não expõe o ticket", async () => {
   for (const broken of [
     async () => { throw new Error(reservation.ticket); },
     async () => Response.json({ ...reply, customerId: "0000000000" }),
@@ -165,7 +196,7 @@ test("falha de conexão ou de identidade libera a reserva e não expõe o ticket
     f.profile();
     f.effects.forEach(fn => fn());
     await wait(10);
-    assert.deepEqual(f.posts[1]?.body, { action: "connectorFailed", ...reservation });
+    assert.deepEqual(f.posts[1]?.body, { action: "connectorFailed", ...reservation, code:"uncertain" });
     const html = renderToStaticMarkup(f.profile());
     assert.match(html, /role="alert"/);
     assert.doesNotMatch(html, /ticket-de-teste/);
@@ -258,4 +289,67 @@ test("uma instalação interrompida também impede ativar antes de o Easefy conf
   const form = find(await f.detail(), n => n.type === "form");
   assert.equal(find(form, n => n.props.value === "activate").props.disabled, true);
   assert.match(renderToStaticMarkup(form), /Repetir configuração no Easefy/);
+});
+
+test("ao criar ou automatizar a ordem, o aviso e o envio incluem ativação e orçamento médio sem data final", async () => {
+  for (const action of ["create", "automate"]) {
+    const f = fixture("publish", { automatic: false });
+    if (action === "create") {
+      const list = f.list(() => {});
+      const add = find(list, n => n.type === "button" && n.props.className === "btn btn-primary");
+      add.props.onClick();
+    }
+    const form = find(await f.detail(), n => n.type === "form");
+    const html = renderToStaticMarkup(form);
+    assert.match(html, /ativa.*automaticamente/i);
+    assert.match(html, /R\$ 30\/dia em média por campanha/i);
+    assert.match(html, /sem data de (fim|término|encerramento)/i);
+    assert.match(html, /pagamento e (d?a )?tag de compra/i);
+    await form.props.onSubmit({
+      preventDefault() {}, currentTarget: [["profileNo", binding.profileNo]],
+      nativeEvent: { submitter: { getAttribute: () => action === "create" ? null : action } },
+    });
+    const request = f.posts.find(p => p.body.action === action)?.body;
+    assert.equal(request?.automatic, true);
+    assert.equal(request?.autoActivate, true);
+    assert.equal(request?.dailyBudget, 30);
+  }
+});
+
+test("a ativação automática aguarda o PageView e não pede conferência de pagamento", async () => {
+  const automatic = { campaign, activationFlow: true, autoActivate: true };
+  const f = fixture("activate", automatic, "adsBusy");
+  const form = find(await f.detail(), n => n.type === "form");
+  const profileAction = n => n.type?.name === "ProfileAction";
+  assert.equal(find(form, profileAction), undefined);
+  const html = renderToStaticMarkup(form);
+  assert.match(html, /configurando.*PageView.*Easefy/i);
+  assert.doesNotMatch(html, /paymentReady|tagsReady|Confirmar e ativar|Repetir configuração|Pagamento e tags conferidos/i);
+  const ready = fixture("activate", { ...automatic, pageViewInstalled: true });
+  assert.equal(find(await ready.detail(), profileAction).props.step, "activate");
+});
+
+test("uma falha no PageView dispara uma única retomada automática por ordem e libera nova tentativa manual", async () => {
+  const f = fixture("activate", { campaign, activationFlow: true, autoActivate: true, executionError: true });
+  const retry = n => n.type === "button" && n.props.children === "Repetir configuração no Easefy";
+  const initial = await f.detail();
+  assert.equal(find(initial, retry), undefined);
+  const retryEffect = f.effects.at(-1);
+  retryEffect()?.();
+  const stop = retryEffect();
+  await wait(10);
+  stop?.();
+  assert.deepEqual(f.posts, [{
+    url: types.ADS_ENDPOINT, body: { action: "retryPageView", cardId: order.id, version: "v1" },
+  }]);
+  f.view.version = "v2";
+  const failed = f.modal();
+  f.effects.at(-1)();
+  await wait(10);
+  assert.equal(f.posts.length, 1);
+  assert.equal(find(failed, n => n.type?.name === "ProfileAction"), undefined);
+  await find(failed, retry).props.onClick();
+  assert.equal(f.posts.length, 2);
+  assert.equal(f.posts[1].body.version, "v2");
+  assert.equal(f.requests.length, 0);
 });

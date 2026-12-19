@@ -60,6 +60,12 @@ function automate(order: AdsOrder, body: Input) {
     throw conflict();
   requireYes(body.confirmed);
   requireYes(body.confirmCost);
+  if (body.autoActivate === true) {
+    if (body.dailyBudget !== dailyBudget) throw new ApiError(400, "Confira o orçamento da ativação automática.");
+    order.autoActivate = true;
+    order.activationFlow = true;
+    order.commercial = true;
+  }
   order.automatic = true;
 }
 
@@ -125,6 +131,15 @@ export async function getAds(userId: string, id: string): Promise<AdsView> {
   if (order.cancelled) throw unavailable();
   if ((order.run || (order.activationFlow && order.campaign && !order.pageViewInstalled)) && job.status !== "adsBusy")
     order.executionError = true;
+  // Este aviso da versão anterior só era gravado se nenhum script obteve o plano de execução.
+  // O lock antigo já foi revogado. Nunca liberar aqui uma falha após o início no Google.
+  const legacy = !order.run && job.message === "Confira o conector, o perfil e a autorização do Google antes de tentar novamente.";
+  const expired = order.run?.phase === "connector" || order.run?.phase === "editor";
+  if (job.status === "ads" && order.automatic && order.executionRequested && !order.campaign &&
+      nextStep(order) === "goals" && (legacy || (expired && (order.connectorRetries ?? 0) < 2))) {
+    if (expired) order.connectorRetries = (order.connectorRetries ?? 0) + 1;
+    delete order.executionError;
+  }
   delete order.run;
   // As ordens abertas antes da atualização também recebem a prévia. Preserve
   // os textos efetivamente enviados nas finalizadas, sem recriar o histórico.

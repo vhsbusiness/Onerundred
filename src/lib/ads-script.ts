@@ -47,10 +47,11 @@ export function pngData(logo?: string) {
   throw invalidLogo();
 }
 
-function campaignData(order: AdsOrder, logo?: string, both = false) {
+function campaignData(order: AdsOrder, logo?: string, mode: "campaign" | "both" | "activate" = "campaign") {
+  const both = mode === "both";
   const { customerId, product, business, country, title, description, videoId, domain, page } = order;
   if (
-    (!both && (!order.complete.includes("goals") || !order.complete.includes("billing"))) ||
+    (mode === "campaign" && (!order.complete.includes("goals") || !order.complete.includes("billing"))) ||
     !text(product, 80) ||
     !text(business, 25) ||
     !text(title, 40) ||
@@ -93,11 +94,13 @@ function campaignData(order: AdsOrder, logo?: string, both = false) {
 // Trechos fixos. Nunca interpolar texto do cartão em uma expressão JavaScript ou consulta GAQL.
 const accountCheck = String.raw`
   const preview = AdsApp.getExecutionInfo().isPreview();
-  const account = AdsApp.currentAccount();
-  if (account.getCustomerId().replace(/-/g, "") !== plan.customerId || account.getCurrencyCode() !== "BRL")
-    throw Error("Abra a conta de anunciante em BRL indicada na ordem.");
+  function checkAccount() {
+    const account = AdsApp.currentAccount();
+    if (account.getCustomerId().replace(/-/g, "") !== plan.customerId || account.getCurrencyCode() !== "BRL")
+      throw Error("Abra a conta de anunciante em BRL indicada na ordem.");
+  }
+  checkAccount();
   const base = "customers/" + plan.customerId;
-
 `;
 
 const common = String.raw`
@@ -286,7 +289,8 @@ function validateAutomaticOrder(order: AdsOrder) {
 // No lote conjunto, as metas ainda não existem. Os IDs vêm da releitura da conta.
 export function automaticCampaignPlan(order: AdsOrder, logo: string) {
   validateAutomaticOrder(order);
-  return campaignData(order, logo, !order.complete.includes("goals"));
+  const mode = approvedCampaign(order) ? "activate" : order.complete.includes("goals") ? "campaign" : "both";
+  return campaignData(order, logo, mode);
 }
 
 const automaticStart = String.raw`
@@ -315,8 +319,20 @@ const automaticStart = String.raw`
       start.profileNo !== binding.profileNo || typeof runToken !== "string" ||
       !/^[\w-]{43}$/.test(runToken) || runToken === ticket)
     throw Error("Esta sessão não corresponde à ordem do Onerundred.");
-  const result = {};
-  try {
+  function execute(stage, runToken, data, allowedCampaignId, previous) {
+    const result = {};
+    try {
+      // Uma segunda etapa só pode usar a campanha pausada que esta execução acabou de conferir.
+      if (previous) {
+        if (!autoActivate || start.stage !== "both" || stage !== "activate" || previous.status !== "PAUSED" ||
+            data.orderId !== binding.cardId || data.customerId !== binding.customerId ||
+            data.campaignId !== previous.campaignId || data.dailyBudget !== 30 ||
+            data.pageViewConversionId !== previous.pageViewConversionId || data.pageViewLabel !== previous.pageViewLabel ||
+            AdsApp.getExecutionInfo().isPreview() !== false) throw Error();
+        checkAccount();
+        data = {...start.plan, campaignId:previous.campaignId, purchase:previous.purchase, pageView:previous.pageView,
+          pageViewConversionId:previous.pageViewConversionId, pageViewLabel:previous.pageViewLabel};
+      }
 `;
 
 // Extrair somente dados conhecidos. A resposta não define conta, orçamento, comandos ou consultas.
@@ -357,7 +373,7 @@ const automaticPlan = String.raw`
         plan.pageView = p.pageView;
       }
       if (stage === "activate") {
-        if (!validId(p.campaignId) || p.campaignId !== approvedCampaignId) throw Error();
+        if (!validId(p.campaignId) || p.campaignId !== allowedCampaignId) throw Error();
         plan.campaignId = p.campaignId;
       } else {
         if (typeof p.logo !== "string" || p.logo.length < 76 || p.logo.length > 6666668 ||
@@ -379,11 +395,11 @@ const automaticPlan = String.raw`
         result.status = r.status;
       }
     }
-    if ((stage === "activate") !== !!approvedCampaignId) throw Error();
+    if ((stage === "activate") !== !!allowedCampaignId) throw Error();
     if (stage === "goals") {
-      if (start.plan !== undefined) throw Error();
+      if (data !== undefined) throw Error();
     } else if (stage === "campaign" || stage === "both" || stage === "activate") {
-      loadPlan(start.plan);
+      loadPlan(data);
     } else throw Error();
 `;
 
@@ -434,21 +450,34 @@ const automaticFinish = String.raw`
     }
     if (stage === "activate") {
       const tag = readPageViewTag();
-      if (tag.pageViewConversionId !== start.plan.pageViewConversionId || tag.pageViewLabel !== start.plan.pageViewLabel)
+      if (tag.pageViewConversionId !== data.pageViewConversionId || tag.pageViewLabel !== data.pageViewLabel)
         throw Error();
       activateCampaign();
     }
     if (!plan.purchase || !plan.pageView || (stage !== "goals" && !result.campaignId)) throw Error();
     result.purchase = plan.purchase;
     result.pageView = plan.pageView;
-  } catch (_) {
-    try { post("failed", runToken, {runToken}); } catch (_) {}
-    throw Error("Execução interrompida. Confira as metas e a campanha no Google Ads antes de prosseguir.");
+    } catch (_) {
+      try { post("failed", runToken, {runToken}); } catch (_) {}
+      throw Error("Execução interrompida. Confira as metas e a campanha no Google Ads antes de prosseguir.");
+    }
+    // Uma resposta perdida não permite repetir nem invalidar uma operação já gravada.
+    const response = post("finish", runToken, {runToken, ...result});
+    if (response.ok !== true) throw Error("Confira o resultado no cartão do Onerundred.");
+    return {result, activation:response.activation};
   }
-  // A resposta pode se perder após o servidor gravar o resultado. Nunca reenviar nem desfazer.
-  if (post("finish", runToken, {runToken, ...result}).ok !== true)
-    throw Error("Confira o resultado no cartão do Onerundred.");
+
+  const {result, activation} = execute(stage, runToken, start.plan, approvedCampaignId);
+  if (activation === undefined) return;
+  if (!activation || typeof activation.runToken !== "string" || !/^[\w-]{43}$/.test(activation.runToken) ||
+      activation.runToken === ticket || activation.runToken === runToken)
+    throw Error("Confira a autorização de ativação no cartão do Onerundred.");
+  execute("activate", activation.runToken, activation, result.campaignId, result);
 }`;
+
+function automaticActivation(order: AdsOrder) {
+  return order.autoActivate === true && order.automatic === true && order.commercial === true;
+}
 
 // Vincular o script à campanha aprovada no cartão sem levar dados da aprovação ao editor.
 function approvedCampaign(order: AdsOrder): string {
@@ -457,8 +486,14 @@ function approvedCampaign(order: AdsOrder): string {
   if (
     !campaign || typeof campaign.id !== "string" || !/^[1-9]\d{0,18}$/.test(campaign.id) ||
     campaign.status !== "PAUSED" || order.activationFlow !== true || order.commercial !== true ||
-    !complete.includes("goals") || !complete.includes("billing") || !complete.includes("campaign") ||
-    complete.includes("activate") || !approval || approval.campaignId !== campaign.id ||
+    !complete.includes("goals") || !complete.includes("campaign") || complete.includes("activate")
+  )
+    throw invalid();
+
+  // Se o Easefy só confirmou o PageView em uma tentativa posterior, o primeiro script já terminou.
+  if (automaticActivation(order) && order.pageViewInstalled === true && approval === undefined) return campaign.id;
+  if (
+    !complete.includes("billing") || !approval || approval.campaignId !== campaign.id ||
     approval.dailyBudget !== 30 || typeof approval.confirmedAt !== "string" || !Number.isFinite(Date.parse(approval.confirmedAt))
   )
     throw invalid();
@@ -476,6 +511,7 @@ export function buildAutomaticAdsScript(order: AdsOrder, ticket: string): string
     "function main() {",
     "  const binding = " + JSON.stringify(binding) + ";",
     "  const ticket = " + JSON.stringify(ticket) + ";",
+    "  const autoActivate = " + JSON.stringify(automaticActivation(order)) + ";",
     "  const approvedCampaignId = " + JSON.stringify(approvedCampaign(order)) + ";",
     "  const marker = " + JSON.stringify(marker) + ";",
     "  const plan = {orderId:binding.cardId, customerId:binding.customerId};",

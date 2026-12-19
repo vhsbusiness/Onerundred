@@ -438,12 +438,34 @@ function scriptPage(options = {}) {
       if (options.afterEdit) location.href = options.afterEdit;
     },
   } };
+  let waitEditor = options.waitEditor || 0, delayConfirm = options.delayConfirm || 0;
+  function openEditor() {
+    stage = "editor";
+    location.href = options.destination || "https://ads.google.com/aw/bulk/scripts/edit";
+  }
+  const newScript = button(options.toolbar ? "Criar um novo script" : "Novo script", openEditor);
+  const addMenu = { ...visible, contains: node => node === newScript };
+  const confirmButton = { ...visible, innerText: "Executar", click() { events.push("Confirmar execução"); stage = "confirmed"; } };
+  const dialog = {
+    ...visible,
+    getAttribute: key => key === "aria-label" ? options.dialog : null,
+    querySelectorAll: () => options.duplicateConfirm ? [confirmButton, { ...confirmButton }] : [confirmButton],
+  };
   function controls() {
-    if (stage==="initial") return [button("Adicionar script",()=>{stage="menu";})];
-    if (stage==="menu") return [button("Novo script",()=>{
-      stage="editor";
-      location.href=options.destination || "https://ads.google.com/aw/bulk/scripts/edit";
-    })];
+    if (stage === "initial") {
+      const add = button(options.toolbar ? "+" : "Adicionar script", () => {
+        if (options.direct) openEditor();
+        else stage = "menu";
+      });
+      add.closest = selector => selector.includes('[role="toolbar"]') && !options.outside ? {} : null;
+      if (options.icon) {
+        add.innerText = "";
+        add.querySelector = selector => selector.includes(".material-icons") ? { textContent: "add" } : null;
+      }
+      if (options.addLabel) add.getAttribute = key => key === "aria-label" ? options.addLabel : null;
+      return options.duplicate ? [add, { ...add }] : [add];
+    }
+    if (stage === "menu") return [newScript];
     const run = button("Executar",()=>{stage="submitted";});
     if (auth>0) {
       events.push("waiting");
@@ -456,7 +478,7 @@ function scriptPage(options = {}) {
   const avatar = {
     ...visible,
     getAttribute: key => key === "aria-label" ? "Conta do Google" : null,
-    click() { menu = !menu; },
+    click() { if (stage === "menu" && options.dismissOnAvatar) stage = "initial"; menu = !menu; },
   };
   const customers = {
     ...visible,
@@ -465,6 +487,7 @@ function scriptPage(options = {}) {
   };
   const document = {
     get title() {
+      if (options.switchOnConfirm && stage === "submitted") return "Script - 111-222-3333 - Google Ads";
       if (options.named) return "Scripts - Cliente - Google Ads";
       if ((options.changeAccount && stage === "editor") || (options.switchAfterEdit && events.includes("set"))) {
         return "Script - 000-111-2222 - Google Ads";
@@ -474,7 +497,16 @@ function scriptPage(options = {}) {
     querySelectorAll(selector) {
       if (options.named && selector.includes('[role="listbox"]')) return menu ? [customers] : [];
       if (options.named && selector.includes('[aria-haspopup]')) return [avatar];
-      if (selector.includes(".CodeMirror")) return stage==="editor" ? [editor] : [];
+      if (selector.includes('[role="dialog"]')) {
+        if (menu && options.accountDialog) return [customers];
+        if (stage === "menu" && options.menuDialog) return [addMenu];
+        if (stage === "submitted" && options.dialog && delayConfirm-- <= 0) return [dialog];
+        return [];
+      }
+      if (selector.includes(".CodeMirror")) {
+        if (stage === "editor" && waitEditor-- > 0) return [];
+        return ["editor", "submitted"].includes(stage) ? [editor] : [];
+      }
       if (selector.includes('[role="button"]') || selector.includes('[role="menuitem"]')) return controls();
       return [];
     },
@@ -486,7 +518,9 @@ function scriptPage(options = {}) {
       if (command.method==="Runtime.callFunctionOn") {
         assert.equal(command.params.objectId,"attached-editor");
         const input=command.params.arguments?.[0]?.value;
-        const value=step(input);
+        const send = runInNewContext("(" + command.params.functionDeclaration + ")", context, { timeout: 1000 });
+        const value = send.call(step, input);
+        if (options.lostConfirmation && stage === "confirmed") throw Error("private-error");
         if (options.uncertain && stage==="submitted") throw Error("private-error");
         return {result:{value}};
       }
@@ -495,8 +529,15 @@ function scriptPage(options = {}) {
       return {result:{value}};
     },
   });
-  return { ...c, events, value:()=>value };
+  return { ...c, events, value:()=>value, menuOpen:()=>menu };
 }
+
+test("/execute · em uma conta com nome mantém aberto o menu de criação até escolher Novo script",async()=>{
+  const c=scriptPage({named:true,toolbar:true,dismissOnAvatar:true,accountDialog:true,menuDialog:true});
+  const response=await c.send(execution);
+  assert.equal(response.status,200);
+  assert.deepEqual(c.events,["+","Criar um novo script","set","Executar"]);
+});
 
 test("/execute · só a aba nova recebe o código oficial como texto, aguarda autorização humana e executa uma vez",async()=>{
   const c=scriptPage({auth:3});
@@ -545,4 +586,73 @@ test("/execute · conta com nome volta a ser conferida sem retransmitir o códig
   assert.deepEqual((await c.send(execution)).body, { ...ok, submitted: true });
   assert.equal(c.commands.filter(cmd => cmd.params.arguments?.[0]?.value === serverCode).length, 1);
   assert.equal(c.events.filter(event => event === "Executar").length, 1);
+});
+
+test("/execute · + da barra pode levar ao editor direto ou a um item de menu em português", async () => {
+  for (const direct of [true, false]) {
+    const c = scriptPage({
+      named: true, accountDialog: true, toolbar: true, direct, waitEditor: 2,
+      destination: "https://ads.google.com/aw/bulk/scripts/edit/new?ocid=123",
+    });
+    assert.deepEqual((await c.send(execution)).body, { ...ok, submitted: true });
+    assert.deepEqual(c.events, ["+", ...(direct ? [] : ["Criar um novo script"]), "set", "Executar"]);
+    assert.equal(c.menuOpen(), false);
+  }
+});
+
+test("/execute · ignora botão + sem contexto ou duplicado e editor salvo, sem usar outro script", async () => {
+  for (const options of [{ outside: true }, { duplicate: true }, { destination: "https://ads.google.com/aw/bulk/scripts/edit/123" }]) {
+    const c = scriptPage({ ...options, direct: true, toolbar: true });
+    assert.equal((await c.send(execution)).body.code, "editor");
+    assert.ok(!c.events.includes("set"));
+    if (!options.destination) assert.deepEqual(c.events, []);
+  }
+});
+
+test("/execute · confirma apenas o diálogo específico após o próprio clique", async () => {
+  const c = scriptPage({ dialog: "Executar script?", delayConfirm: 1, auth: 4 });
+  assert.deepEqual((await c.send(execution)).body, { ...ok, submitted: true });
+  assert.deepEqual(c.events.filter(x => x !== "waiting"), ["Adicionar script", "Novo script", "set", "Executar", "Confirmar execução"]);
+  for (const options of [
+    { dialog: "Excluir script?" }, { dialog: "Executar script?", duplicateConfirm: true },
+    { dialog: "Executar script?", switchOnConfirm: true }, { dialog: "Executar script?", lostConfirmation: true },
+  ]) {
+    const fail = scriptPage(options);
+    assert.equal((await fail.send(execution)).body.code, "uncertain");
+    assert.equal(fail.events.filter(x => x === "Executar").length, 1);
+    assert.equal(fail.events.filter(x => x === "Confirmar execução").length, options.lostConfirmation ? 1 : 0);
+  }
+});
+
+test("/execute · códigos de falha fixos sem expor detalhes do perfil ou do código", async () => {
+  for (const [options, code] of [
+    [{auth: 1200}, "authorization"], [{uncertain:true}, "uncertain"], [{ambiguous:true}, "editor"],
+    [{changeAccount:true}, "identity"], [{corrupt:true}, "editor"], [{switchAfterEdit:true}, "identity"],
+  ]) {
+    const c = scriptPage(options);
+    const res = await c.send(execution);
+    assert.equal(res.body.code, code);
+    assert.doesNotMatch(JSON.stringify(res.body), /private-error|0123456789|Onerundred · Google Ads|Nome do script/);
+    assert.ok(!c.events.includes("Autorizar agora"));
+  }
+  const c = setup(allowed, {responses:[new Error("private-error")]});
+  assert.equal((await c.send({url:"/execute",body:"{}"})).body.code, "invalid");
+  assert.equal((await c.send(execution)).body.code, "unavailable");
+  const d = setup(allowed, {evaluate:()=>"9999999999"});
+  assert.equal((await d.send(execution)).body.code, "identity");
+  const active = scriptPage({ auth: 110 });
+  const [first, second] = await Promise.all([active.send(execution), active.send(execution)]);
+  assert.equal(first.body.submitted, true);
+  assert.equal(second.body.code, "busy");
+});
+
+test("/execute · reconhece ícone add na barra e variações do menu Novo script", async () => {
+  for (const options of [
+    { icon: true }, { menuDialog: true }, { addLabel: "Adicionar um novo script" },
+  ]) {
+    const c = scriptPage({ named: true, accountDialog: true, toolbar: true, ...options });
+    assert.deepEqual((await c.send(execution)).body, { ...ok, submitted: true });
+    assert.equal(c.events.filter(x => x === "Executar").length, 1);
+    assert.equal(c.menuOpen(), false);
+  }
 });

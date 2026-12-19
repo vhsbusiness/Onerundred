@@ -34,6 +34,9 @@ export type AdsOrder = {
   campaignCopy?: AdsCampaignCopy;
   id: string;
   automatic?: boolean;
+  autoActivate?: boolean;
+  connectorRetries?: number;
+  retryAt?: number;
   commercial?: boolean;
   executionRequested?: boolean;
   executionError?: boolean;
@@ -95,9 +98,10 @@ export const adsCard = (id: string) => id.startsWith("ads-");
 export function orderSteps(order: AdsOrder): AdsStep[] {
   const steps = (Object.keys(adsSteps) as AdsStep[]).filter(k =>
     (k !== "activate" || order.activationFlow) &&
+    (k !== "billing" || !order.autoActivate) &&
     (k !== "channel" || (order.profileNo && (order.complete.includes("channel") || !order.complete.includes("video")))),
   );
-  if (order.activationFlow) {
+  if (order.activationFlow && !order.autoActivate) {
     steps.splice(steps.indexOf("billing"), 1);
     steps.splice(steps.indexOf("activate"), 0, "billing");
   }
