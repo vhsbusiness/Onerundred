@@ -2066,3 +2066,75 @@ test("Botões · a espera da página do Easefy mantém a ordem trabalhando", asy
   assert.match(view.message, /Easefy/);
   assert.equal(view.status, "adsBusy");
 });
+
+test("Fim da atividade · deduplica somente uma falha consecutiva da mesma etapa no mesmo dia", async t => {
+  const { id, claim, prepare, call, ad } = await adsAtRun(t);
+  const { sent } = await pushDevices(t, id);
+  const { checkIdleAgents, listAgentAlerts, beginAgentRequest, endAgentRequest } = notices();
+  const count = async expected => {
+    await checkIdleAgents(later());
+    assert.equal(sent.length, expected);
+    assert.equal((await listAgentAlerts(id)).unread, expected);
+  };
+  await count(1);
+  async function fail(failureCode, expected, parallel = false) {
+    const {runToken} = await claim(await prepare());
+    if (parallel) {
+      const request = await beginAgentRequest(id);
+      await endAgentRequest(id, request);
+    }
+    await call("failed", {runToken, failureCode});
+    await count(expected);
+  }
+  await fail("SITE", 2);
+  await fail("SITE", 2);
+  await fail("SITE", 3, true);
+  await fail("PURCHASE", 4);
+  await fail("PURCHASE", 4);
+  t.mock.method(lib("time"), "todayKey", () => "2099-12-31");
+  await fail("PURCHASE", 5);
+  await fail("PURCHASE", 5);
+  await claim(await prepare());
+  await prisma.agentJob.update({where:{cardId:ad.id},data:{updatedAt:new Date(Date.now()-660_000)}});
+  await refreshAds();
+  await count(6);
+  await fail("PURCHASE", 7);
+  const { runToken } = await claim(await prepare());
+  await call("finish", { ...autoReceipt, runToken });
+  await count(8);
+});
+
+test("Fim da atividade · reconferir metas não repete o erro da campanha e concluir avisa", async t => {
+  const { id, claim, prepare, call } = await adsAtRun(t, autoOptions);
+  const { sent } = await pushDevices(t, id);
+  const { checkIdleAgents } = notices();
+  await checkIdleAgents(later());
+  for (const attempt of [1, 2, 3]) {
+    const {runToken} = await claim(await prepare());
+    await call("buttonsGoals", {...autoReceipt,runToken});
+    if (attempt < 3) await call("failed",{runToken,failureCode:"LOGO"});
+    else await call("finish",{...autoReceipt,runToken,status:"ENABLED"});
+    await checkIdleAgents(later());
+    assert.equal(sent.length, attempt === 3 ? 3 : 2);
+  }
+});
+
+test("Fim da atividade · retentar a mesma instalação do PageView só volta a avisar na recuperação", async t => {
+  const { id, claim, prepare, call, tag, run, ad } = await adsAtRun(t);
+  const { sent } = await pushDevices(t, id);
+  const { checkIdleAgents } = notices();
+  await checkIdleAgents(later());
+  const fail = async () => { throw Error("sem confirmação"); };
+  tag.mock.mockImplementationOnce(fail, 0);
+  tag.mock.mockImplementationOnce(fail, 1);
+  const { runToken } = await claim(await prepare());
+  await call("finish", { ...autoReceipt, runToken });
+  await checkIdleAgents(later());
+  assert.equal(sent.length,2);
+  for (const expected of [2,3]) {
+    const view = await run.retryPageView(id,{cardId:ad.id,version:(await ad.read()).version});
+    assert.equal(!!view.order.pageViewInstalled, expected === 3);
+    await checkIdleAgents(later());
+    assert.equal(sent.length,expected);
+  }
+});

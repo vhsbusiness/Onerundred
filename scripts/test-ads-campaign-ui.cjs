@@ -43,6 +43,7 @@ function fixture(options = {}) {
   let doc, path, screen, uploaded = false, video = false, loading = false;
   let exists = !!options.exists, active = !!options.active;
   const events = [], writes = [];
+  let lateRow = !!options.lateRow;
   const next = button("Avançar");
   const ready = () => [
     plan.name, "Geração de demanda", "Maximizar conversões", "Orçamento diário médio: R$ 30,00",
@@ -96,6 +97,8 @@ function fixture(options = {}) {
       if (to === "creative") html += [marker + "video", options.divergent ? "https://errado.test/store" : plan.url,
         "Exemplo", ...texts, vid, img].map(line => "<p>" + line + "</p>").join("");
     }
+    if (screen === "detail" && writes.length && options.changedAfter) html = html.replace(plan.url,"https://outro.test/store");
+    if (screen === "list" && writes.length && options.wrongAfter) html = html.replace(plan.name,plan.name+" alterada");
     if (screen === "list") {
       if (options.particle) html = html.replace('<tr role="row">','<particle-table-row>').replace('</tr>','</particle-table-row>');
       if (options.wrongBudget) html = html.replace('R$ 30,00/dia','130,00 BRL/dia');
@@ -160,6 +163,10 @@ function fixture(options = {}) {
       }
       if (label === "Revisar campanha") {
         assert.deepEqual(doc.querySelectorAll("input").map(x => x.value), [marker + "video", plan.url, "Exemplo", ...texts]);
+        if (options.autoSkip) {
+          exists = active = true;
+          return render("list");
+        }
         return render("review");
       }
       if (/^Publicar campanha/.test(label)) {
@@ -167,6 +174,7 @@ function fixture(options = {}) {
         exists = true;
         active = !label.endsWith("pausada");
         if (options.lost) throw Error("resposta perdida");
+        if (options.lostAfter) { render("list"); throw Error("resposta perdida"); }
         return render("list");
       }
       if (label === plan.name) return render("detail");
@@ -174,6 +182,7 @@ function fixture(options = {}) {
       if (label === "Ativar") {
         writes.push(label);
         active = true;
+        if (options.lostAfter) { render("list"); throw Error("resposta perdida"); }
         return render("list");
       }
       node.setAttribute("aria-pressed", "true");
@@ -191,11 +200,25 @@ function fixture(options = {}) {
       loading = false;
       if (options.changedDestination && screen === "ad" && doc.querySelector('input[aria-label="Descrição 5"]')?.value)
         doc.querySelector('input[aria-label="URL final"]').value = "https://outro.test/store";
+      if (screen === "list" && exists && lateRow && args[1]?.op === "lookup") {
+        lateRow = false;
+        exists = false;
+        render("list");
+        const first = call(...args);
+        exists = true;
+        render("list");
+        if (first) return structuredClone(first);
+        events.push("aguardou a linha");
+      }
       const value = call(...args);
       if (!value) throw Error("indisponível: " + screen + "/" + args[1]);
       return structuredClone(value);
     },
-    check: async () => { events.push("check"); return true; },
+    check: async () => {
+      events.push("check");
+      if (options.accountChanged && writes.length) throw Object.assign(new Error(), { code:"ACCOUNT" });
+      return true;
+    },
     sleep: async () => {},
     uploadPng: async (fn, png) => {
       assert.equal(call(fn).getAttribute("type"), "file");
@@ -349,5 +372,30 @@ test("Reserva · bloqueia a publicação se vencer antes da revisão ou do cliqu
     await assert.rejects(createCampaign(s.ui,plan),{code:expired});
     assert.deepEqual(steps,expired === "REVIEW" ? ["REVIEW"] : ["REVIEW","PUBLISH"]);
     assert.deepEqual(s.writes,[]);
+  }
+});
+
+test("Retomada · confirma publicação e ativação mesmo quando o clique perde a resposta", async () => {
+  for (const activate of [false, true]) {
+    const s = fixture({ exists: activate, lostAfter: true });
+    const result = activate ? await activateCampaign(s.ui, { ...plan, campaignId:"321" }) : await createCampaign(s.ui,plan);
+    assert.deepEqual(result,{campaignId:"321",status:"ENABLED"});
+    assert.deepEqual(s.writes,[activate ? "Ativar" : "Publicar campanha"]);
+    assert.ok(s.events.lastIndexOf(plan.name) > s.events.indexOf(s.writes[0]));
+  }
+  for (const patch of [{ changedAfter: true }, { wrongAfter: true }, { accountChanged: true }]) {
+    const s = fixture({ ...patch, lostAfter:true });
+    await assert.rejects(createCampaign(s.ui,plan), { code:patch.accountChanged ? "ACCOUNT" : "PUBLISH" });
+    assert.deepEqual(s.writes,["Publicar campanha"]);
+    if (patch.accountChanged) assert.ok(!s.events.includes(plan.name));
+  }
+});
+
+test("Retomada · aguarda o registro na tabela sem publicar de novo", async () => {
+  for (const autoSkip of [true,false]) {
+    const s = fixture({ autoSkip, lateRow:true });
+    assert.deepEqual(await createCampaign(s.ui,plan),{campaignId:"321",status:"ENABLED"});
+    assert.deepEqual(s.writes,autoSkip ? [] : ["Publicar campanha"]);
+    assert.ok(s.events.includes("aguardou a linha"));
   }
 });

@@ -10,11 +10,12 @@ import { automaticCampaignPlan } from "./ads-button-plan";
 import { adsSteps, dailyBudget, nextStep, type AdsOrder, type AdsStep } from "./ads-types";
 import { ApiError } from "./errors";
 import { prisma } from "./db";
+import { todayKey } from "./time";
 
 type Phase = "connector" | "checking" | "installing" | "running";
 type Stage = "both" | "campaign" | "activate";
 type Run = { stage: Stage; phase: Phase; key: string; buttons?: boolean; installed?: boolean };
-type PrivateOrder = AdsOrder & { run?: Run; pageViewTag?: { conversionId: string; label: string } };
+type PrivateOrder = AdsOrder & { idleFailure?: string; run?: Run; pageViewTag?: { conversionId: string; label: string } };
 const secret = () => randomBytes(32).toString("base64url");
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
 const invalid = () => new ApiError(409, "A execução mudou ou expirou. Confira a etapa da ordem.");
@@ -106,10 +107,21 @@ async function transition({ where, order }: Session, message: string, status = "
   return updatedAt.toISOString();
 }
 
-async function stop(session: Session, message: string) {
+// A primeira tentativa já armou o aviso global. Uma retentativa só o rearma
+// quando o resultado muda, sem consumir o aviso de outra ordem em paralelo.
+function changedResult(o: PrivateOrder, failure?: string) {
+  const previous = o.idleFailure;
+  if (failure) o.idleFailure = todayKey() + ":" + failure;
+  else delete o.idleFailure;
+  return !!previous && previous !== o.idleFailure;
+}
+
+async function stop(session: Session, message: string, code?: string) {
+  const notify = session.run.buttons && changedResult(session.order, code && session.run.stage + ":" + code);
   delete session.order.run;
   session.order.executionError = true;
   await transition(session, message, "ads");
+  if (notify) await noteAgentWork(session.userId);
   return { ok: true };
 }
 
@@ -155,7 +167,7 @@ async function start(session: Session) {
   await transition(session, activating ? "Ativando a campanha autorizada no Google Ads." :
     "Conferindo as conversões pelos botões do Google Ads.");
   // A reserva local ainda não configura atividade. O plano validado inicia o trabalho.
-  await noteAgentWork(userId);
+  if (!o.idleFailure) await noteAgentWork(userId);
   return {
     orderId: o.id, customerId: o.customerId, profileNo: o.profileNo, stage: run.stage, runToken,
     plan: activating ? {
@@ -193,10 +205,12 @@ async function applyTag(userId: string, o: PrivateOrder, updatedAt: Date, contin
     o.executionError = true;
     message = "Campanha pausada. O Easefy não confirmou o PageView. Tente novamente apenas a configuração da página.";
   }
+  const notify = changedResult(o, o.executionError ? "tag:EASEFY" : undefined);
   const saved = await prisma.agentJob.updateMany({
     where, data: { status: activation ? "adsBusy" : "ads", message, options: JSON.stringify(o), updatedAt: later(updatedAt) },
   });
   if (!saved.count) throw invalid();
+  if (notify) await noteAgentWork(userId);
   return activation;
 }
 
@@ -213,7 +227,7 @@ export async function retryPageView(userId: string, input: Input) {
     data: { status: "adsBusy", message: "Configurando o PageView no Easefy.", updatedAt: lock },
   });
   if (!saved.count) throw invalid();
-  await noteAgentWork(userId);
+  if (!o.idleFailure) await noteAgentWork(userId);
   await applyTag(userId, o, lock);
   return getAds(userId, o.id);
 }
@@ -233,6 +247,7 @@ async function finish(session: Session, input: Input) {
     if (run.installed && (o.pageViewTag?.conversionId !== pageViewConversionId || o.pageViewTag.label !== pageViewLabel)) throw invalid();
     o.pageViewTag = { conversionId: pageViewConversionId, label: pageViewLabel };
   }
+  const notify = changedResult(o);
   delete o.run;
   delete o.connectorRetries;
   delete o.executionError;
@@ -266,6 +281,7 @@ async function finish(session: Session, input: Input) {
       await tx.card.update({ where: { id: o.id }, data: { listId: list.id, position: (last._max.position ?? -1) + 1, completedAt: new Date() } });
     }
   });
+  if (notify) await noteAgentWork(userId);
   if (!done) {
     const activation = await applyTag(userId, o, updatedAt, run.stage === "both" || run.installed === true);
     if (activation) return { ok: true, activation };
@@ -316,7 +332,7 @@ async function saveGoals(session: Session, input: Input) {
   try {
     await installPageView(o, { conversionId, label });
   } catch {
-    await stop(session, "O Easefy não confirmou a PageView. A publicação da campanha não foi liberada.");
+    await stop(session, "O Easefy não confirmou a PageView. A publicação da campanha não foi liberada.", "EASEFY");
     throw invalid();
   }
   o.purchase = purchase;
@@ -328,6 +344,8 @@ async function saveGoals(session: Session, input: Input) {
   run.phase = "running";
   run.stage = "campaign";
   const first = !o.complete.includes("goals");
+  // A campanha também reconfere metas antigas. Isso não resolve uma falha do anúncio.
+  const notify = (first || o.idleFailure?.endsWith(":EASEFY")) && changedResult(o);
   if (first) o.complete.push("goals");
   await prisma.$transaction(async tx => {
     const saved = await tx.agentJob.updateMany({ where, data: {
@@ -340,6 +358,7 @@ async function saveGoals(session: Session, input: Input) {
       await tx.agentEvent.create({data:{jobId:o.id,message:"Conversões conferidas · PageView no Easefy"}});
     }
   });
+  if (notify) await noteAgentWork(userId);
   return { ok: true, installed: true, autoActivate: autoActivation(o) };
 }
 
@@ -364,14 +383,17 @@ export async function executeRun(input: Input, authorization: string | null) {
   if (action === "buttonsProgress") {
     const step = description(input.step);
     if (!step) throw invalid();
-    await transition(session, "Google Ads · Conferindo " + step + ".");
+    await transition(session, input.waiting === true
+      ? "Aguardando o Google Ads · " + step + ". Vou continuar assim que a tela carregar."
+      : "Google Ads · Conferindo " + step + ".");
     return { ok: true };
   }
   if (action === "buttonsGoals") return saveGoals(session, input);
   if (action === "failed") {
     const step = description(input.failureCode);
     return stop(session, step ? "O Google Ads não confirmou esta etapa · " + step + ". Confira a tela do perfil antes de retomar."
-      : "O Google Ads não confirmou a operação. Confira a conta e o resultado antes de tentar novamente.");
+      : "O Google Ads não confirmou a operação. Confira a conta e o resultado antes de tentar novamente.",
+      step ? String(input.failureCode) : undefined);
   }
   if (action === "finish") return finish(session, input);
   throw denied();

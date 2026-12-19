@@ -219,7 +219,7 @@ function page(q, act) {
       all("a[href]",r).some(a => label(a).includes(d.marker)));
     if (rows.length > 1) return blocked;
     if (!rows.length) {
-      if (q.op !== "lookup" || q.expected || d.campaignId) return false;
+      if (q.op !== "lookup" || q.required || q.expected || d.campaignId) return false;
       if (/filtros aplicados|nenhum resultado|remover filtros/i.test(body)) return blocked;
       const empty = /(?:ainda não tem campanhas|nenhuma campanha (?:criada|encontrada)|crie sua primeira campanha|comece a criar sua primeira campanha)/i.test(body);
       if (empty && inventory.length) return blocked;
@@ -287,6 +287,7 @@ function page(q, act) {
   if (q.op === "file") return dialogs.length && logo(root);
   if (q.op === "review" || q.op === "publish") {
     if (busy || dialogs.length) return false;
+    if (list && q.op === "review" && q.formChecked && !q.id) return "list";
     const area = document.body;
     const body = text(area);
     if (q.id && new URL(location.href).searchParams.get("campaignId") !== q.id) return false;
@@ -385,6 +386,38 @@ async function control(ui, plan, activate) {
     await observe({ op:"list" });
     await ui.check();
   }
+  // Não reenvie um comando ao perder sua resposta. Só a conta conferida e o
+  // registro da campanha na lista podem confirmar o resultado de um clique.
+  async function submitOnce(q) {
+    await observe(q);
+    try {
+      const result = await ui.eval(page, q, true);
+      if (result === true) return true;
+      if (result === false || result?.blocked) stop(code);
+    } catch (error) {
+      if (error?.code) throw error;
+    }
+    await ui.check();
+    return false;
+  }
+  async function verifySaved(existing) {
+    const id = existing.campaignId;
+    await action({ op:"detail", data, id });
+    if (await observe({ op:"review", data, id }) === "sections") {
+      for (const [section, open] of [["settings","Configurações da campanha"],["group","Grupos de anúncios"],["creative","Anúncios"]]) {
+        await action({ op:"review", data, id, open });
+        await observe({ op:"review", data, id, section });
+      }
+    }
+    await list();
+    return observe({ op:"lookup", data, id, expected:existing.status });
+  }
+  async function readPublished(acknowledged) {
+    await list();
+    const created = await observe({ op:"lookup", data, required:true, expected:data.auto ? undefined : "PAUSED" });
+    if (!created.campaignId) stop(code);
+    return acknowledged ? created : verifySaved(created);
+  }
   async function saveMedia() {
     await ui.check();
     await click(["Salvar","Concluído","Concluir"], false, true);
@@ -397,23 +430,16 @@ async function control(ui, plan, activate) {
     if (!existing.empty) {
       const id = existing.campaignId;
       code = "REVIEW";
-      await action({ op:"detail", data, id });
-      if (await observe({ op:"review", data, id }) === "sections") {
-        for (const [section, open] of [["settings","Configurações da campanha"],["group","Grupos de anúncios"],["creative","Anúncios"]]) {
-          await action({ op:"review", data, id, open });
-          await observe({ op:"review", data, id, section });
-        }
-      }
-      await list();
-      const verified = await observe({ op:"lookup", data, id, expected:existing.status });
+      const verified = await verifySaved(existing);
       if (!activate && !data.auto && verified.status === "ENABLED") stop("REVIEW");
       if (!activate || verified.status === "ENABLED") return verified;
       code = "ACTIVATE";
       await ui.check();
       await action({ op:"status", data, id });
-      await action({ op:"enable", data, id });
+      const acknowledged = await submitOnce({ op:"enable", data, id });
       await ui.check();
-      return await observe({ op:"lookup", data, id, expected:"ENABLED" });
+      const enabled = await observe({ op:"lookup", data, id, expected:"ENABLED" });
+      return acknowledged ? enabled : await verifySaved(enabled);
     }
     if (activate) stop("ACTIVATE");
     await ui.check();
@@ -511,18 +537,15 @@ async function control(ui, plan, activate) {
     await ui.progress?.("REVIEW");
     await ui.check();
     await click(["Revisar campanha","Revisar","Ir para revisão","Avançar"]);
-    await observe({ op:"review", data, formChecked:true });
+    if (await observe({ op:"review", data, formChecked:true }) === "list")
+      return await readPublished(false);
     code = "PUBLISH";
     await ui.check();
     await ui.progress?.("PUBLISH");
-    await action({ op:"publish", data, formChecked:true });
+    const acknowledged = await submitOnce({ op:"publish", data, formChecked:true });
     if (await observe({ op:"afterPublish" }) === "back")
       await action({ op:"choice",labels:["Ir para campanhas","Ver campanhas","Continuar para campanhas"] });
-    await list();
-    await ui.check();
-    const created = await observe({ op:"lookup", data, expected:data.auto ? undefined : "PAUSED" });
-    if (created.empty) stop("PUBLISH");
-    return created;
+    return await readPublished(acknowledged);
   } catch (error) {
     if (error?.code === "ACCOUNT") throw error;
     stop(code);

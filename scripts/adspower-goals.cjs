@@ -17,7 +17,7 @@ function goalScreen(op, data = {}) {
   const disabled = el => el.disabled || el.getAttribute("aria-disabled") === "true" || el.hasAttribute("disabled");
   const checked = el => el.checked || el.getAttribute("aria-checked") === "true" || el.getAttribute("aria-selected") === "true";
   const modal = op === "wizard" && all('[role="dialog"],[role="alertdialog"],material-dialog,dialog[open]')
-    .filter(el => txt(el)).at(-1);
+    .filter(el => txt(el) && !(data.dismissed && /mostrar-me mais tarde/.test(clean(txt(el))))).at(-1);
   const surface = modal || document;
   const controls = all('a, button, [role="button"], [role="link"], [role="radio"], [role="checkbox"], [role="option"], [role="menuitem"], [role="treeitem"], [tabindex], [role="tab"], material-button, material-list-item, material-radio, material-checkbox, material-expansionpanel-header, material-fab, input[type="radio"]', surface);
   const unique = nodes => nodes.filter(el => !nodes.some(other => el !== other && el.contains(other)));
@@ -54,9 +54,10 @@ function goalScreen(op, data = {}) {
   const heading = name => all('h1,h2,h3,[role="heading"],[class*="title"]').some(el => clean(txt(el)) === clean(name));
   const onDetail = () => resource(here.href) === data.id && heading(data.name);
   const host = value => /^(?:https?:\/\/)?((?:[a-z0-9-]+\.)+[a-z]{2,63})(?:[/?#]\S*)?$/i.exec(value)?.[1]?.toLowerCase();
-  const create = /^criar acao de conversao$|^nova conversao$/;
+  const create = /^(?:add\s*)?criar acao de conversao$/;
+  const full = /\/conversions\/all\/?$/.test(here.pathname);
   const allActions = /^ver todas as acoes de conversao$/;
-  const ready = () => summary && (match(create).length || match(allActions).length);
+  const ready = () => summary && (match(create).length || match(allActions).length || (full && match(/^(?:add\s*)?nova conversao$/).length));
   if (op === "resource") return heading(data.name) && resource(here.href);
   if (op === "complete") {
     if (heading("Resumo e próximas etapas")) return click(one(match(/^(?:concluir|concluido|finalizar)$/)));
@@ -64,14 +65,13 @@ function goalScreen(op, data = {}) {
   }
   if (all('[aria-busy="true"]').length) return false;
 
+  const nav = pattern => unique(all('nav *, [role="navigation"] *, [role="tree"] *, [class*="navigation"] *')
+    .filter(el => pattern.test(clean(txt(el)))));
   if (op === "navigate") {
     const menu = { goals: /^metas$/, conversions: /^conversoes$/, summary: /^resumo$/ };
     let candidates = match(menu[data.key]);
     if (ready()) return "ready";
-    if (!candidates.length && data.key === "goals") {
-      candidates = unique(all('nav *, [role="navigation"] *, [role="tree"] *, [class*="navigation"] *')
-        .filter(el => clean(txt(el)) === "metas"));
-    }
+    if (!candidates.length) candidates = nav(menu[data.key]);
     if (!candidates.length && data.key === "summary") candidates = match(/^(?:voltar (?:para |a ))?(?:todas as conversoes|todas as acoes de conversao)$/);
     if (data.key === "conversions" && match(/^resumo$/).length && candidates.some(el => el.getAttribute("aria-expanded") === "true"))
       return "expanded";
@@ -79,19 +79,72 @@ function goalScreen(op, data = {}) {
     return click(one(candidates));
   }
 
+  if (op === "backToSummary") {
+    if (full) {
+      const choices = match(/^resumo$/);
+      return click(one(choices.length ? choices : nav(/^resumo$/)));
+    }
+    return summary && match(create).length === 1;
+  }
+
   if (op === "inventory" || op === "open" || op === "create") {
     if (!summary) return false;
-    const full = /\/conversions\/all\/?$/.test(here.pathname);
-    if (!full && op === "inventory" && match(allActions).length)
+    const phoneOnly = () => {
+      if (!/^\/aw\/conversions\/?$/.test(here.pathname) || match(create).length !== 1 ||
+          match(allActions).length !== 1 || match(/^mostrar painel$/).length !== 1 ||
+          match(/^editar configuracoes da meta$/).length !== 1) return false;
+      const nodes = all('h1,h2,h3,[role="heading"],span,p,div');
+      const start = nodes.findIndex(el => clean(label(el)) === "todas as suas metas");
+      const end = nodes.findIndex((el, i) => i > start && clean(label(el)) === "metas personalizadas");
+      if (start < 0 || end <= start) return false;
+      const section = nodes.slice(start + 1, end);
+      const headings = section.filter(el => el.tagName === "H2" || el.getAttribute("role") === "heading")
+        .map(el => clean(label(el)));
+      const goals = headings.filter(h => h !== "otimizacao do ciclo de vida do cliente");
+      return headings.includes("otimizacao do ciclo de vida do cliente") && goals.length === 1 &&
+        /^padrao da conta lead telefonico campanhas .*principais acoes de conversao 1(?: |$)/.test(goals[0]) &&
+        !section.some(el => /\b(?:compras?|visualizacao de pagina|page ?view)\b/.test(clean(label(el))));
+    };
+    if (!full && op === "inventory" && match(allActions).length) {
+      if (data.allowDirect && phoneOnly()) return { purchase: null, pageView: null, source: "phone" };
+      if (data.allowDirect && !data.settled) return "settling";
       return !data.opened && click(one(match(allActions))) && "all";
+    }
+    if (op === "create" && data.source) {
+      if (full || !match(allActions).length || (data.source === "phone" && !phoneOnly())) return false;
+      return click(one(match(create)));
+    }
     const list = { purchase: null, pageView: null };
     const links = {};
-    const cells = 'td, [role="cell"], [role="gridcell"], particle-table-cell';
-    const total = /^total\s*:\s*todas as acoes de conversao/;
-    const rows = all('tr, [role="row"], particle-table-row').filter(row => all(cells, row).length && !total.test(clean(txt(row))));
+    const cells = 'td, [role="cell"], [role="gridcell"], particle-table-cell, .particle-table-cell';
+    const rowSelector = 'tr, [role="row"], particle-table-row, .particle-table-row';
+    const total = /^(?:info(?:_outline)?\s*)?total\s*:\s*todas as acoes de conversao/;
+    const matches = (el, re) => [label(el), txt(el)].some(value => re.test(clean(value)));
+    const isTotal = row => matches(row, total) || all(cells, row).some(cell => matches(cell, total));
+    // "Filtros aplicados" também é uma tabela de linhas e células. Somente
+    // a grade com o total de todas as conversões participa da paginação.
+    let grid = document;
     if (full) {
-      const parts = all('p,span,div,material-chip,[role="gridcell"],particle-table-cell').map(el => clean(txt(el)));
-      if (!parts.some(s => /^status\s*:\s*todos$/.test(s)) || !parts.some(s => total.test(s))) return false;
+      const grids = unique(all('particle-table, .particle-table, [role="grid"]')
+        .filter(el => all(rowSelector, el).some(isTotal)));
+      if (grids.length > 1) return fail();
+      grid = one(grids);
+      if (!grid) return false;
+      const status = /^(?:filter_list\s*)?status\s*:\s*todos(?:\s*(?:cancel|close))?$/;
+      const filters = [...controls, ...all("material-chip,span,p,div")]
+        .filter(el => !grid.contains(el) && matches(el, status));
+      if (!filters.length) return false;
+      const filterTable = filters.map(el => el.closest('table,[role="table"]')).find(Boolean);
+      if (filterTable && all(rowSelector, filterTable).some(row => !filters.some(el => row.contains(el)))) return fail();
+    }
+    const rows = [];
+    for (const row of unique(all(rowSelector, grid))) {
+      if (isTotal(row) || all('th,[role="columnheader"]', row).length && !all(cells, row).length) continue;
+      if (!all(cells, row).length) {
+        if (full) return fail();
+        continue;
+      }
+      rows.push(row);
     }
     const totals = all('p,span,[class*="pagin"],[class*="range"]').map(txt)
       .map(s => /^(\d+)\s*[-–]\s*(\d+)\s+de\s+(\d+)$/i.exec(s)).filter(Boolean);
@@ -102,7 +155,7 @@ function goalScreen(op, data = {}) {
     for (const row of rows) {
       const values = all(cells, row).map(el => clean(txt(el)));
       if (full && values.some(value => /^(?:chamadas a partir de anuncios|chamadas de anuncios|chamadas telefonicas)$/.test(value))) continue;
-      if (full) values.push(clean(txt(row.previousElementSibling)));
+      if (full) values.push(clean(txt(row.previousElementSibling)).replace(/\s*\(meta padrao da conta\)$/, ""));
       const page = values.some(s => /^(?:visualizac(?:ao|oes) de paginas?|page ?view)$/.test(s));
       const buy = values.some(s => /^compras?$/.test(s));
       if (values.some(value => host(value) && host(value) !== data.host)) return fail();
@@ -125,7 +178,7 @@ function goalScreen(op, data = {}) {
       links[kind] = link;
     }
     if (list.purchase?.id && list.purchase.id === list.pageView?.id) return fail();
-    if (op === "inventory") return list;
+    if (op === "inventory") return full ? { ...list, source: "all" } : list;
     if (op === "open") {
       const kind = data.kind || "pageView";
       const item = list[kind];
@@ -133,7 +186,7 @@ function goalScreen(op, data = {}) {
         return fail(kind === "purchase" ? "PURCHASE" : "PAGEVIEW");
       return click(links[kind]);
     }
-    if (list[data.kind] || (!full && !totals.length && !empty)) return fail();
+    if (full || list[data.kind] || (!totals.length && !empty)) return fail();
     return click(one(match(create)));
   }
 
@@ -207,7 +260,7 @@ function goalScreen(op, data = {}) {
       return click(el) && key;
     };
     const later = match(/^mostrar-me mais tarde$/);
-    if (later.length) return step("later", one(later));
+    if (!data.dismissed && later.length) return step("later", one(later));
     if (setup && urlInput && sourceHeading) {
       if (data.sourceDone) return false;
       if (!data.scanned) {
@@ -338,12 +391,18 @@ async function ensureGoals(ui, plan) {
     if (await ui.check() === false) fail("ACCOUNT");
     if (!await run("eval", op, data)) fail(code);
   };
-  const readList = async () => {
-    const result = await wait("inventory");
+  const readList = async allowDirect => {
+    let result = await wait("inventory", { allowDirect });
+    // O botão aparece antes dos painéis. Só depois de estabilizar o Resumo
+    // use a grade para descobrir se já existem ações de site.
+    for (let i = 1; result === "settling" && i <= 6; i++) {
+      await ui.sleep(500);
+      result = await wait("inventory", { allowDirect, settled: i === 6 });
+    }
     return result === "all" ? wait("inventory", { opened: true }) : result;
   };
-  const inventory = async () => {
-    const list = await readList();
+  const inventory = async (allowDirect = false) => {
+    const list = await readList(allowDirect);
     // Algumas grades exibem o nome como botão. Nesse caso só a URL do
     // detalhe identifica o recurso. Volte à grade sem abrir a tag de Compra.
     for (const kind of ["purchase", "pageView"]) {
@@ -369,7 +428,7 @@ async function ensureGoals(ui, plan) {
     for (const key of ["goals", "conversions", "summary"]) {
       if (await wait("navigate", { key }) === "ready") break;
     }
-    let goals = await inventory();
+    let goals = await inventory(!plan.purchase && !plan.pageView && !plan.pageViewConversionId && !plan.pageViewLabel);
     const verify = previous => {
       for (const kind of ["purchase", "pageView"]) {
         const expected = previous?.[kind]?.id || plan[kind];
@@ -383,14 +442,15 @@ async function ensureGoals(ui, plan) {
       await ui.progress?.(code);
       const name = "Onerundred - " + (kind === "purchase" ? "Compra" : "Visualização de página");
       const params = { kind, name, host: url.hostname, url: plan.url };
-      await wait("create", params);
+      if (goals.source === "all") await wait("backToSummary");
+      await wait("create", { ...params, source: goals.source });
       await ui.sleep(200);
       const visited = new Set();
       let previous = "", verified = false;
       for (;;) {
         if (await run("eval", "site")) verified = true;
         const state = { ...params, previous, verified, scanned: visited.has("scan"), sourceDone: visited.has("panelDone"),
-          category: visited.has("category"), manual: visited.has("manual"), opened: visited.has("new"),
+          dismissed: visited.has("later"), category: visited.has("category"), manual: visited.has("manual"), opened: visited.has("new"),
           configured: visited.has("confirm") && visited.has("category") && visited.has("manual") };
         let step = await wait("wizard", state);
         if (step === "scan") {
@@ -440,6 +500,7 @@ async function ensureGoals(ui, plan) {
     await wait("open", target);
     await wait("detail", target);
     if (target.primary) {
+      if (target.id !== plan.pageView && target.name !== "Onerundred - Visualização de página") fail(code);
       await wait("edit", target);
       await wait("configure", target);
       await wait("change", target);

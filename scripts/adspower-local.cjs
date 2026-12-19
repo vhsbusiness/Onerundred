@@ -257,12 +257,13 @@ function createConnector(args, { apiKey, request = fetch, Socket = WebSocket, sl
 
     const secrets = [ticket, start.runToken];
     const ui = buttonsUI({ command, sleep, customerOnPage, customerId, ocid, logo: start.plan.logo, secrets });
-    let done = false, finishing = false, reporting = false, activationId;
+    let done = false, finishing = false, reporting = false, activationId, currentStep;
     const post = async (action, data = {}) => {
       if (done || !record(data) || Object.keys(data).some(k => ["action","ticket","runToken","profileNo","cardId","customerId","orderId"].includes(k)) ||
           !["buttonsProgress", "buttonsGoals", "failed", "finish"].includes(action) ||
           (finishing && action !== "failed") ||
           (activationId && action !== "failed" && (action !== "finish" || data.campaignId !== activationId))) throw uncertain;
+      if (action === "buttonsProgress" && failureCodes.has(data.step)) currentStep = data.step;
       if (action === "failed") {
         if (reporting) throw uncertain;
         reporting = true;
@@ -285,6 +286,11 @@ function createConnector(args, { apiKey, request = fetch, Socket = WebSocket, sl
       return reply;
     };
     ui.progress = step => post("buttonsProgress", { step });
+    ui.onPending = async () => {
+      if (!currentStep || finishing || done || reporting) return false;
+      if (!activationId) await post("buttonsProgress", {step: currentStep, waiting: true});
+      return true;
+    };
     try {
       await ui.check();
       await runButtons(ui, start, post);

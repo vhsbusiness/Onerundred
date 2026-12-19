@@ -57,10 +57,19 @@ function buttonsUI({ command, sleep, customerOnPage, customerId, ocid, logo, sec
     return result.value;
   }
   async function waitFor(fn, args, check = false) {
-    const until = Date.now() + timeout;
+    let until = Date.now() + timeout;
     let menu = false;
-    for (let i = 0; i < 100 && Date.now() < until; i++) {
-      const remaining = until - Date.now();
+    // Só prolongue a espera quando o controle ainda não apareceu. Um comando
+    // com resposta incerta ou uma conta divergente não entra nesta retomada.
+    let attempts = 0;
+    for (let i = 0; ; i++) {
+      if (i >= 100 || Date.now() >= until) {
+        if (check || attempts === 2 || !await ui.onPending?.()) break;
+        attempts++;
+        i = 0;
+        until = Date.now() + timeout * 2;
+      }
+      const remaining = Math.max(1, until - Date.now());
       const value = await evaluate(fn, check ? [menu, "check"] : args, remaining);
       if (check) {
         if (value === "menu-opened") menu = true;
@@ -69,12 +78,12 @@ function buttonsUI({ command, sleep, customerOnPage, customerId, ocid, logo, sec
           return true;
         } else if (value) throw stop("ACCOUNT");
       } else if (value) return value;
-      await sleep(Math.max(0, Math.min(150, until - Date.now())));
+      await sleep(Math.max(0, Math.min(attempts ? 300 : 150, until - Date.now())));
     }
     throw check ? stop("ACCOUNT") : new Error();
   }
   const base64 = value => typeof value === "string" && value.replace(/^data:image\/png;base64,/, "");
-  return {
+  const ui = {
     sleep,
     eval(fn, ...args) { return evaluate(Function.prototype.toString.call(fn), args); },
     wait(fn, ...args) { return waitFor(Function.prototype.toString.call(fn), args); },
@@ -95,6 +104,7 @@ function buttonsUI({ command, sleep, customerOnPage, customerId, ocid, logo, sec
       return name;
     },
   };
+  return ui;
 }
 
 module.exports = { buttonsUI };

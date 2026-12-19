@@ -711,3 +711,24 @@ test("/execute · conta nomeada validada na visão geral preserva o diálogo e o
     assert.equal(avatarInWizard,0,challenge);
   }
 });
+
+test("/execute · tela lenta mantém a mesma etapa e retoma sem repetir o clique feito", async () => {
+  for (const switchAccount of [false, true]) {
+    const document = { title, querySelectorAll:()=>[], writes:0, polls:0 };
+    const c = mockButtons(async (ui, _start, post) => {
+      await ui.progress("PURCHASE");
+      await ui.eval(() => ++document.writes);
+      await ui.wait(() => ++document.polls > 120);
+      await post("finish", {campaignId:"123"});
+    }, {document, replies:[responseOk(),responseOk(),responseOk()], sleep:async () => {
+      if (switchAccount && document.polls===101) document.title="123-456-7890 - Google Ads";
+    }});
+    await c.send(execution);
+    assert.equal(document.writes,1);
+    const calls=c.calls.slice(2).map(r=>JSON.parse(r.body));
+    assert.deepEqual(calls.map(r=>r.action),["buttonsProgress","buttonsProgress",switchAccount ? "failed" : "finish"]);
+    assert.equal(calls[1].step,"PURCHASE");
+    assert.equal(calls[1].waiting,true);
+    if (switchAccount) assert.equal(calls[2].failureCode,"ACCOUNT");
+  }
+});

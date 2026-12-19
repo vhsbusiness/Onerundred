@@ -141,7 +141,10 @@ export async function getAds(userId: string, id: string, includeTag = false): Pr
     delete order.executionError;
   }
   delete order.run;
-  if (!includeTag) delete order.pageViewTag;
+  if (!includeTag) {
+    delete order.pageViewTag;
+    delete order.idleFailure;
+  }
   // As ordens abertas antes da atualização também recebem a prévia. Preserve
   // os textos efetivamente enviados nas finalizadas, sem recriar o histórico.
   if (!order.campaign) order.campaignCopy = campaignCopy(order);
@@ -764,10 +767,25 @@ export async function refreshAds() {
   let operations: Promise<void>[];
   try {
     const card = { archivedAt: null, list: { board: { type: "agents", user: { active: true, role: "admin" } } } };
-    await prisma.agentJob.updateMany({
+    const expired = await prisma.agentJob.findMany({
       where: { status: "adsBusy", card, updatedAt: { lt: new Date(Date.now() - 10 * 60_000) } },
-      data: { status: "ads", message: "Operação interrompida. Verifique o resultado externo antes de repetir." },
+      select: { cardId: true, updatedAt: true, options: true, card: { select: { list: { select: { board: { select: { userId: true } } } } } } },
     });
+    for (const { cardId, updatedAt, options, card: owner } of expired) {
+      // Uma retentativa iniciada que expirou teve um desfecho diferente da falha anterior.
+      // A simples reserva do conector não constitui início da execução.
+      let order;
+      try { order = JSON.parse(options); } catch { /* A reserva ilegível também expira. */ }
+      const interrupted = order?.idleFailure && (order.run?.buttons ||
+        (!order.run && order.campaign?.status === "PAUSED" && !order.pageViewInstalled));
+      if (interrupted) delete order.idleFailure;
+      const saved = await prisma.agentJob.updateMany({
+        where: { status: "adsBusy", card, cardId, updatedAt },
+        data: { status: "ads", message: "Operação interrompida. Verifique o resultado externo antes de repetir.",
+          ...(interrupted && { options: JSON.stringify(order) }) },
+      });
+      if (interrupted && saved.count) await noteAgentWork(owner.list.board.userId);
+    }
     await refreshChannels();
     const queued = await prisma.agentJob.findMany({
       where: { card, status: "adsQueued", cardId: { startsWith: "ads-" } },
