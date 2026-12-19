@@ -6,6 +6,7 @@ export const adsSteps = {
   page: "Página, logo e roteiro",
   dns: "CNAME na GoDaddy",
   publish: "Domínio e publicação",
+  channel: "Criar canal do YouTube",
   video: "Vídeo de 10 segundos no YouTube",
   goals: "Compra e visualização de página",
   billing: "Pagamento e tags conferidos por você",
@@ -30,8 +31,14 @@ export type AdsOrder = {
   business: string;
   customerId: string;
   domain: string;
+  domainId?: string;
+  domainZone?: string;
+  channelTask?: { boardId: string; cardId: string; boardName: string; listName: string };
+  channelBlocked?: boolean;
+  videoSource?: "manual";
   channelId: string;
   modelId: string;
+  modelName?: string;
   branchId: string;
   rootId: string;
   title: string;
@@ -50,14 +57,27 @@ export type AdsOrder = {
   polls?: number;
 };
 export type AdsConfig = {
+  domains: AdsDomain[];
   google: boolean;
   youtube: boolean;
   godaddy: boolean;
   easefy: boolean;
   cloud: boolean;
-  models: { id: string; name: string }[];
+  models: { id: string; name: string; uses: number }[];
   branches: { id: string; name: string }[];
+};
+export type AdsDomain = {
+  id: string;
+  zone: string;
+  host: string;
+  state: "available" | "reserved" | "used" | "blocked";
+  orderId?: string;
 };
 export type AdsView = { order: AdsOrder; status: string; message: string; version: string };
 export const adsCard = (id: string) => id.startsWith("ads-");
-export const nextStep = (order: AdsOrder) => (Object.keys(adsSteps) as AdsStep[]).find((k) => !order.complete.includes(k));
+export const orderSteps = (order: AdsOrder) =>
+  (Object.keys(adsSteps) as AdsStep[]).filter(
+    (k) =>
+      k !== "channel" || (order.profileNo && (order.complete.includes("channel") || !order.complete.includes("video"))),
+  );
+export const nextStep = (order: AdsOrder) => orderSteps(order).find((k) => !order.complete.includes(k));

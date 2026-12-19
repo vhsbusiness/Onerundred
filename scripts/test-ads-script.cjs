@@ -15,7 +15,7 @@ hook.deregister();
 const order = {
   id: "ads-851b6353-c4fb-4b17-84b4-f6abb407ed92", customerId: "1234567890", product: "Camisa",
   business: "Exemplo", country: "BR", videoId: "abcDEF_21-P", domain: "guia.exemplo.test",
-  title: "Camisa", description: "Detalhes da camisa", page: { link: "https://guia.exemplo.test/", prompt: "privado" },
+  title: "Camisa", description: "Detalhes da camisa", page: { link: "https://guia.exemplo.test/store", prompt: "privado" },
   channelId: "canal-privado", profile: "perfil-privado", branchId: "ramo-privado",
   complete: ["brief", "account", "page", "dns", "publish", "video", "goals", "billing"],
   purchase: "100", pageView: "200",

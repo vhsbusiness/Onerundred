@@ -8,7 +8,7 @@ const hook = require("node:module").registerHooks({
     return next(name === "./errors" ? "./errors.ts" : name, context);
   },
 });
-const { dnsConfigured, youtubeConfigured, ensureCname, checkYouTube, uploadVideo } = require("../src/lib/ads-assets.ts");
+const { dnsConfigured, youtubeConfigured, ensureCname, preflightCname, checkYouTube, uploadVideo } = require("../src/lib/ads-assets.ts");
 hook.deregister();
 
 const fake = {
@@ -93,10 +93,88 @@ test("GoDaddy acrescenta somente o CNAME relativo e confere o resultado", async 
 
 test("CNAME já correto é idempotente e aceita PAT, nomes completos e ponto final", async () => {
   process.env.GODADDY_PAT = "test-pat";
-  results.push([{ ...cname, name: "SALE.example.test.", data: "Shop.Example.Org." }]);
+  results.push({ items: [{ ...cname, name: "SALE.example.test.", data: "Shop.Example.Org." }], totalItems: 1, totalPages: 1 });
   assert.deepEqual(await ensureCname({ ...dns, host: expected.host }), expected);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].headers.Authorization, "Bearer test-pat");
+});
+
+const v3 = "https://api.godaddy.com/v3/domains/zones/example.test/dns-records";
+const full = { domain: dns.domain, host: expected.host };
+
+test("PAT valida a zona e o host completo antes de cobrar, sem ler outros nomes nem escrever", async () => {
+  process.env.GODADDY_PAT = "test-pat";
+  for (const host of ["SALE", "example.test", "sale.other.test", "sale.example.test/path"]) {
+    await assert.rejects(preflightCname({ ...full, host }), { status: 400 });
+  }
+  assert.equal(calls.length, 0);
+  results.push({ items: [], links: [] });
+  await preflightCname({ ...full, host: "Sale.Fr.Example.Test." });
+  assert.equal(calls.length, 1);
+  const [call] = calls;
+  assert.equal(call.method, "GET");
+  assert.equal(call.headers.Authorization, "Bearer test-pat");
+  assert.equal(call.url.origin + call.url.pathname, v3);
+  assert.deepEqual(Object.fromEntries(call.url.searchParams), {
+    name: "sale.fr", page: "1", pageSize: "100", totalRequired: "true",
+  });
+});
+
+test("PAT inclui um único CNAME com POST, confere o resultado e jamais usa PUT, PATCH ou DELETE", async () => {
+  process.env.GODADDY_PAT = "test-pat";
+  const novo = { ...cname, ttl: 600 };
+  results.push({ items: [] }, Response.json({ ...novo, recordId: "abc" }, { status: 201 }), { items: [novo], totalPages: 1 });
+  assert.deepEqual(await ensureCname(dns), expected);
+  assert.deepEqual(calls.map(c => c.method), ["GET", "POST", "GET"]);
+  assert.equal(calls[1].url.href, v3);
+  assert.deepEqual(JSON.parse(calls[1].body), novo);
+  assert(calls.every(c => c.headers.Authorization === "Bearer test-pat"));
+});
+
+test("PAT respeita o próximo número de página e detecta conflitos mesmo após um CNAME correto", async () => {
+  process.env.GODADDY_PAT = "test-pat";
+  for (const meta of [
+    { totalPages: 2 },
+    { links: [{ rel: "next", href: "/zones/example.test/dns-records?page=2&pageSize=100" }] },
+    { totalPages: 2, links: [{ rel: "next", href: v3 + "?name=sale&page=2&pageSize=100" }] },
+  ]) {
+    results.push({ ...meta, items: [cname] }, { totalPages: 2, items: [{ ...cname, type: "AAAA" }] });
+    await assert.rejects(ensureCname(dns), { status: 409 });
+    const next = calls.at(-1).url;
+    assert.equal(next.searchParams.get("page"), "2");
+    assert.equal(next.searchParams.get("name"), "sale");
+    assert.equal(next.origin + next.pathname, v3);
+  }
+  for (const type of ["TXT", "A", "MX", "CNAME"]) {
+    results.push({ items: [{ ...cname, type }] });
+    await assert.rejects(preflightCname(full), { status: 409 });
+  }
+  assert(calls.every(c => c.method === "GET"));
+});
+
+test("PAT rejeita resposta incompleta, desvio, repetição de página e erro de acesso sem acionar a chave antiga", async () => {
+  process.env.GODADDY_PAT = "test-pat";
+  for (const result of [
+    [], {}, { items: [{}] }, { items: [], totalPages: "2" },
+    { items: [cname], links: [{ rel: "next", href: v3 + "?page=1" }] },
+    { items: [cname], links: [{ rel: "next", href: "https://externo.test/?page=2" }] },
+    new Response("test-pat", { status: 403 }),
+  ]) {
+    results.push(result);
+    await assert.rejects(ensureCname(dns), e => e.status === 502 && !e.message.includes("test-pat"));
+  }
+  assert.equal(calls.length, 7);
+  assert(calls.every(c => c.method === "GET" && c.url.origin + c.url.pathname === v3));
+  results.push({ items: [] }, new Response(null, { status: 500 }));
+  await assert.rejects(ensureCname(dns), { status: 502 });
+  assert.equal(calls.filter(c => c.method === "POST").length, 1);
+});
+
+test("preflight mantém a consulta v1 quando apenas o par de chaves antigo está configurado", async () => {
+  results.push([], [cname]);
+  await preflightCname(full);
+  await assert.rejects(preflightCname(full), { status: 409 });
+  assert(calls.every(c => c.method === "GET" && c.url.pathname === "/v1/domains/example.test/records"));
 });
 
 test("conflito na mesma página ou em página seguinte nunca envia escrita", async () => {

@@ -43,6 +43,7 @@ model User {
   reminders    Reminder[]
   recurring    RecurringTask[]
   aiUsage      AiUsage[]
+  adsDomains   AdsDomain[]
   memberships  BoardMember[]
   collaborators Collaboration[] @relation("Manager")
   supervisors Collaboration[] @relation("Employee")
@@ -174,6 +175,21 @@ model List {
   recurring RecurringTask[]
 
   @@index([boardId])
+}
+
+/// A zona é exclusiva na instância. A ordem reservada permanece mesmo se o cartão for removido.
+model AdsDomain {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  zone      String   @unique
+  host      String   @unique
+  enabled   Boolean  @default(true)
+  orderId   String?  @unique
+  usedAt    DateTime?
+  createdAt DateTime @default(now())
+
+  @@index([userId, enabled, orderId, createdAt, id])
 }
 
 model AgentJob {

@@ -1,5 +1,6 @@
 import { ApiError, json, readBody, withAdmin } from "@/lib/api";
-import { adsConfig, adsScript, advanceAds, createAds, getAds } from "@/lib/ads-jobs";
+import { adsConfig, adsScript, advanceAds, createAds, getAds, profileLogo, startProfileVideo } from "@/lib/ads-jobs";
+import { addDomains, setDomainEnabled } from "@/lib/ads-domains";
 import { shortText } from "@/lib/organizer-input";
 
 export const GET = withAdmin(async (user, req: Request) => {
@@ -43,9 +44,39 @@ export const POST = withAdmin(async (user, req: Request) => {
       ),
     );
   }
-  const body = await readBody(req, 12 * 1024);
+  const body = await readBody(req, 32 * 1024);
+  if (body.action === "addDomains") {
+    if (body.prefix !== undefined || body.host !== undefined)
+      throw new ApiError(400, "O agente sorteia o prefixo ao reservar a página.");
+    return json(await addDomains(user.id, body.zones));
+  }
+  if (body.action === "setDomainEnabled") {
+    if (typeof body.enabled !== "boolean") throw new ApiError(400, "Confira a permissão do domínio.");
+    return json(await setDomainEnabled(user.id, shortText(body.domainId, "domínio"), body.enabled));
+  }
+  if (body.action === "profileLogo" || body.action === "profileVideo") {
+    const id = shortText(body.cardId, "ordem");
+    const logo = body.action === "profileLogo";
+    const { bytes, version } = logo
+      ? { bytes: await profileLogo(user.id, id, body), version: "" }
+      : await startProfileVideo(user.id, id, body);
+    return new Response(new Uint8Array(bytes), {
+      headers: {
+        "Content-Type": logo ? "image/png" : "video/mp4",
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+        ...(version && { "X-Order-Version": version }),
+      },
+    });
+  }
   if (body.action === "create") {
     shortText(body.profileNo, "perfil do AdsPower", 10);
+    if (
+      ["domain", "domainId", "prefix", "customerId", "channelId", "product", "business"].some(
+        (k) => body[k] !== undefined,
+      )
+    )
+      throw new ApiError(400, "Use o perfil do AdsPower e um modelo do Easefy. O endereço será sorteado.");
     return json(await createAds(user.id, body), { status: 201 });
   }
   if (body.action === "script") return json(await adsScript(user.id, shortText(body.cardId, "ordem"), body));

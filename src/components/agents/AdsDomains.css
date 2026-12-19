@@ -1,0 +1,166 @@
+.ads-domains {
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.ads-domains :is(.domain-heading, h3, .domain-zones > span, .domain-filters button) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ads-domains :is(.domain-heading, .domain-zones > span, .domain-filters button) {
+  justify-content: space-between;
+}
+
+.ads-domains .domain-heading {
+  flex-wrap: wrap;
+}
+
+.ads-domains .domain-heading .btn {
+  padding-inline: 8px;
+}
+
+.ads-domains .domain-batch {
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+}
+
+.ads-domains .domain-zones textarea {
+  min-height: 88px;
+  resize: vertical;
+}
+
+.ads-domains small {
+  font-size: 12px;
+  color: var(--color-ink-2);
+  line-height: 1.5;
+}
+
+.ads-domains .domain-list a {
+  color: var(--color-blue);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.ads-domains .domain-filters {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.ads-domains .domain-filters button {
+  min-width: 0;
+  background: var(--color-fill);
+  border: 1px solid var(--color-line);
+  border-radius: 12px;
+  padding: 8px 10px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.ads-domains .domain-filters button:hover {
+  background: var(--color-fill-3);
+}
+
+.ads-domains .domain-filters button[aria-pressed="true"] {
+  border-color: var(--color-blue);
+  background: color-mix(in srgb, var(--color-blue) 10%, transparent);
+}
+
+.ads-domains .domain-filters .pill {
+  padding-inline: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ads-domains .domain-search {
+  position: relative;
+}
+
+.ads-domains .domain-search svg {
+  position: absolute;
+  top: 50%;
+  left: 12px;
+  transform: translateY(-50%);
+  color: var(--color-ink-2);
+  pointer-events: none;
+}
+
+.ads-domains .domain-search .input {
+  padding-left: 36px;
+}
+
+.ads-domains .domain-empty {
+  padding: 12px;
+  text-align: center;
+  color: var(--color-ink-2);
+}
+
+.ads-domains .domain-list {
+  overflow-y: auto;
+  max-height: min(42dvh, 360px);
+  padding-inline: 4px;
+}
+
+.ads-domains .domain-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  justify-items: start;
+  gap: 6px 12px;
+  padding-block: 12px;
+}
+
+.ads-domains .domain-list li + li {
+  border-top: 1px solid var(--color-line);
+}
+
+.ads-domains .domain-list li > span:first-child {
+  min-width: 0;
+  font-weight: 500;
+}
+
+.ads-domains .domain-list .btn {
+  grid-area: 1 / 2 / 3 / 3;
+  padding-inline: 12px;
+}
+
+.ads-domains :is(.btn, .domain-filters button) {
+  min-height: 44px;
+}
+
+.ads-domains :is(.input, button, a):focus-visible {
+  outline: 2px solid var(--color-blue);
+  outline-offset: 2px;
+}
+
+@container (min-width: 560px) {
+  .ads-domains .domain-batch {
+    grid-template-columns: minmax(0, 1fr) minmax(220px, 38%);
+    column-gap: 20px;
+  }
+
+  .ads-domains .domain-zones {
+    grid-row: span 2;
+  }
+
+  .ads-domains .domain-filters {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .ads-domains .domain-list li {
+    grid-template-columns: minmax(0, 1fr) 96px 116px;
+    padding-block: 8px;
+  }
+
+  .ads-domains .domain-list .btn {
+    grid-area: auto;
+    justify-self: end;
+    min-height: 36px;
+  }
+}

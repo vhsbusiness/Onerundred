@@ -14,7 +14,7 @@ function secret(value?: string) {
 
 function dnsAuthorization() {
   const token = secret(process.env.GODADDY_PAT);
-  if (token) return "Bearer " + token;
+  if (process.env.GODADDY_PAT) return token ? "Bearer " + token : "";
   const key = secret(process.env.GODADDY_API_KEY);
   const password = secret(process.env.GODADDY_API_SECRET);
   return key && password && !key.includes(":") && !password.includes(":") ? "sso-key " + key + ":" + password : "";
@@ -87,6 +87,81 @@ function dnsName(value: string, relative = false) {
   return name;
 }
 
+const seeZone = "Não foi possível conferir os registros na GoDaddy. Confira a zona antes de tentar novamente.";
+const dnsPageSize = 100;
+
+function dnsScope(domain: string, host: string) {
+  if (!host.endsWith("." + domain)) throw new ApiError(400, "Escolha um subdomínio da zona.");
+  const name = host.slice(0, -(domain.length + 1));
+  const authorization = dnsAuthorization();
+  if (!authorization) throw new ApiError(503, "Configure a integração com a GoDaddy.");
+  const pat = authorization.startsWith("Bearer ");
+  const url = pat
+    ? "https://api.godaddy.com/v3/domains/zones/" + domain + "/dns-records"
+    : "https://api.godaddy.com/v1/domains/" + domain + "/records";
+  return { host, name, pat, url, headers: { Authorization: authorization, Accept: "application/json" } };
+}
+
+// Na v3 o filtro por nome abrange todos os tipos. Os totais podem faltar na zona vazia.
+// Só usamos o número da próxima página, sempre na URL e com o filtro originais.
+function moreDnsPages(data: Fields, page: number, url: string) {
+  const { totalPages, links } = data;
+  if (totalPages !== undefined && (typeof totalPages !== "number" || !Number.isSafeInteger(totalPages) || totalPages < 0))
+    throw new ApiError(502, seeZone);
+  if (links !== undefined) {
+    if (!Array.isArray(links) || links.some((link) => !object(link) || typeof link.rel !== "string"))
+      throw new ApiError(502, seeZone);
+    const next = links.filter((link) => link.rel === "next");
+    if (next.length) {
+      const href = next[0].href;
+      if (next.length !== 1 || typeof href !== "string" || !URL.canParse(href, url)) throw new ApiError(502, seeZone);
+      const link = new URL(href, url);
+      const pages = link.searchParams.getAll("page");
+      if (
+        link.origin !== new URL(url).origin ||
+        pages.length !== 1 ||
+        pages[0] !== String(page + 1) ||
+        (typeof totalPages === "number" && totalPages <= page)
+      )
+        throw new ApiError(502, seeZone);
+      return true;
+    }
+  }
+  return typeof totalPages === "number" && page < totalPages;
+}
+
+async function checkRecords(scope: ReturnType<typeof dnsScope>, target?: string) {
+  const { host, name, pat, url, headers } = scope;
+  let found = false;
+  for (let page = 1; page <= 20; page++) {
+    const query = pat
+      ? new URLSearchParams({ name, page: String(page), pageSize: String(dnsPageSize), totalRequired: "true" })
+      : new URLSearchParams({ limit: String(dnsPageSize), offset: String((page - 1) * dnsPageSize) });
+    const response = await request(url + "?" + query, { method: "GET", headers }, seeZone);
+    const data = await readJson(response, seeZone);
+    if (pat && !object(data)) throw new ApiError(502, seeZone);
+    const rows = pat && object(data) ? data.items : data;
+    if (!Array.isArray(rows) || rows.length > dnsPageSize) throw new ApiError(502, seeZone);
+    for (const row of rows) {
+      if (!object(row) || typeof row.name !== "string" || typeof row.type !== "string" || typeof row.data !== "string")
+        throw new ApiError(502, seeZone);
+      const recordName = row.name.trim().toLowerCase().replace(/\.$/, "");
+      if (recordName !== name && recordName !== host) continue;
+      if (!target || row.type.toUpperCase() !== "CNAME" || row.data.trim().toLowerCase().replace(/\.$/, "") !== target)
+        throw new ApiError(409, "Já existe um registro nesse subdomínio. Confira a zona na GoDaddy.");
+      found = true;
+    }
+    const more = pat && object(data) ? moreDnsPages(data, page, url) : rows.length === dnsPageSize;
+    if (!more) return found;
+  }
+  throw new ApiError(409, "Zona extensa demais para validar todos os registros. Confira a GoDaddy.");
+}
+
+/** Antes de preparar a página, confira a zona e exija que o nome completo esteja livre. */
+export async function preflightCname(input: { domain: string; host: string }): Promise<void> {
+  await checkRecords(dnsScope(dnsName(input.domain), dnsName(input.host)));
+}
+
 /** O host pode ser um rótulo relativo ou um nome completo da zona. Devolve o nome completo. */
 export async function ensureCname(input: {
   domain: string;
@@ -97,49 +172,22 @@ export async function ensureCname(input: {
   const raw = dnsName(input.host, true);
   const host = dnsName(raw.includes(".") ? raw : raw + "." + domain);
   const target = dnsName(input.target);
-  if (!host.endsWith("." + domain) || host === target)
-    throw new ApiError(400, "Escolha um subdomínio da zona e um destino diferente dele.");
-  const name = host.slice(0, -(domain.length + 1));
-  const authorization = dnsAuthorization();
-  if (!authorization) throw new ApiError(503, "Configure a integração com a GoDaddy.");
-  const headers = { Authorization: authorization, Accept: "application/json" };
-  const url = "https://api.godaddy.com/v1/domains/" + domain + "/records";
-  const seeZone = "Não foi possível conferir os registros na GoDaddy. Confira a zona antes de tentar novamente.";
-  async function exists() {
-    // Conferir todos os tipos, inclusive A, AAAA, TXT e MX, antes de adicionar um CNAME.
-    let found = false;
-    const limit = 100;
-    for (let offset = 0; offset < 2000; offset += limit) {
-      const response = await request(url + "?limit=" + limit + "&offset=" + offset, { method: "GET", headers }, seeZone);
-      const rows = await readJson(response, seeZone);
-      if (!Array.isArray(rows) || rows.length > limit) throw new ApiError(502, seeZone);
-      for (const row of rows) {
-        if (!object(row) || typeof row.name !== "string" || typeof row.type !== "string" || typeof row.data !== "string")
-          throw new ApiError(502, seeZone);
-        const recordName = row.name.trim().toLowerCase().replace(/\.$/, "");
-        if (recordName !== name && recordName !== host) continue;
-        if (row.type.toUpperCase() !== "CNAME" || row.data.trim().toLowerCase().replace(/\.$/, "") !== target)
-          throw new ApiError(409, "Já existe outro registro nesse subdomínio. Confira a zona na GoDaddy.");
-        found = true;
-      }
-      if (rows.length < limit) return found;
-    }
-    throw new ApiError(409, "Zona extensa demais para validar todos os registros. Confira a GoDaddy.");
-  }
-
-  if (!(await exists())) {
-    // PATCH acrescenta registros. PUT substituiria o conjunto existente.
+  if (host === target) throw new ApiError(400, "Escolha um destino diferente do subdomínio.");
+  const scope = dnsScope(domain, host);
+  // Releitura obrigatória após a preparação. O POST da v3 não é idempotente.
+  if (!(await checkRecords(scope, target))) {
+    const record = { type: "CNAME", name: scope.name, data: target, ttl: 600 };
     const result = await request(
-      url,
+      scope.url,
       {
-        method: "PATCH",
-        headers: { ...headers, "Content-Type": "application/json" },
-        body: JSON.stringify([{ type: "CNAME", name, data: target, ttl: 600 }]),
+        method: scope.pat ? "POST" : "PATCH",
+        headers: { ...scope.headers, "Content-Type": "application/json" },
+        body: JSON.stringify(scope.pat ? record : [record]),
       },
       "Não foi possível confirmar a inclusão do CNAME. Confira os registros na GoDaddy antes de tentar novamente.",
     );
     await result.body?.cancel();
-    if (!(await exists()))
+    if (!(await checkRecords(scope, target)))
       throw new ApiError(502, "A GoDaddy ainda não confirmou o CNAME. Confira a zona antes de tentar novamente.");
   }
   return { host, target };
@@ -266,7 +314,14 @@ function validatedBytes(bytes: Uint8Array, mime: string) {
   throw new ApiError(400, "O conteúdo do arquivo precisa corresponder ao formato MP4 ou WebM informado.");
 }
 
-type Upload = { title: string; description: string; channelId: string; bytes: Uint8Array; mimeType: string; synthetic?: boolean };
+type Upload = {
+  title: string;
+  description: string;
+  channelId: string;
+  bytes: Uint8Array;
+  mimeType: string;
+  synthetic?: boolean;
+};
 
 export async function uploadVideo(input: Upload): Promise<{ videoId: string; channelId: string }> {
   const { title, description, bytes, mimeType, channelId } = input;

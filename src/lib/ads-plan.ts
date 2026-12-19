@@ -1,7 +1,8 @@
-import { randomUUID } from "node:crypto";
+import { randomUUID, randomInt } from "node:crypto";
 import { ApiError } from "./errors";
+import { domainToUnicode } from "node:url";
 import { shortText } from "./organizer-input";
-import { validDomain } from "./ads-page";
+import { validDomain, type EaseModel } from "./ads-page";
 import { type AdsOrder, type AdsStep, adsSteps } from "./ads-types";
 import { remember } from "./mind-undo";
 import type { Prisma } from "@/generated/prisma/client";
@@ -44,7 +45,7 @@ export function video(value: unknown) {
               ? u.pathname.slice(8)
               : ""
           : "";
-    if (u.protocol === "https:" && v && /^[\w-]{11}$/.test(v)) return v;
+    if (u.protocol === "https:" && !u.username && !u.password && !u.port && v && /^[\w-]{11}$/.test(v)) return v;
   }
   throw new ApiError(400, "Confira o link do vídeo no YouTube.");
 }
@@ -56,12 +57,25 @@ const languages: Record<string, [string, string]> = {
   ES: ["Descubre", "Descubre los detalles de"],
   IT: ["Scopri", "Scopri i dettagli di"],
 };
-export function makePlan(body: Input): AdsOrder {
+export function chooseModel(models: EaseModel[], selected: unknown, queued: Set<string>) {
+  if (selected !== undefined && selected !== "") {
+    const found = models.find((m) => m.id === selected);
+    if (!found) throw new ApiError(400, "Escolha um modelo disponível no Easefy.");
+    return found;
+  }
+  if (!models.length) throw new ApiError(409, "Não há modelos disponíveis no Easefy.");
+  const unused = models.filter((m) => m.uses === 0);
+  const pool = unused.length ? unused : models;
+  const free = pool.filter((m) => !queued.has(m.id));
+  const candidates = free.length ? free : pool;
+  return candidates[randomInt(candidates.length)];
+}
+export function makePlan(body: Input, id = "ads-" + randomUUID(), model?: EaseModel): AdsOrder {
   const profileNo = body.profileNo === undefined ? undefined : shortText(body.profileNo, "perfil do AdsPower", 10);
-  if (profileNo && !/^[1-9]\d{0,9}$/.test(profileNo)) throw new ApiError(400, "Informe o número do perfil do AdsPower.");
-  const customerId = profileNo && !body.customerId ? "" : shortText(body.customerId, "ID da conta", 14).replace(/[- ]/g, "");
-  const product = field(body.product, "produto", 80);
-  const business = field(body.business, "marca", 25);
+  if (profileNo && !/^[1-9]\d{0,9}$/.test(profileNo))
+    throw new ApiError(400, "Informe o número do perfil do AdsPower.");
+  const customerId = profileNo ? "" : shortText(body.customerId, "ID da conta", 14).replace(/[- ]/g, "");
+  const product = field(model?.name.slice(0, 80) ?? body.product, "página", 80);
   const country = field(body.country, "país", 2).toUpperCase();
   const domain = field(body.domain, "subdomínio", 253).toLowerCase();
   if ((!profileNo || customerId) && !/^\d{10}$/.test(customerId))
@@ -69,6 +83,8 @@ export function makePlan(body: Input): AdsOrder {
   if (!/^[A-Z]{2}$/.test(country) || !new Intl.DisplayNames(["pt"], { type: "region", fallback: "none" }).of(country))
     throw new ApiError(400, "Informe um país válido com duas letras.");
   if (!validDomain(domain)) throw new ApiError(400, "Informe um subdomínio completo, como guia.minhaloja.com.br.");
+  const pageName = domainToUnicode(domain.split(".")[1]).replace(/(^|-)(\p{L})/gu, (part) => part.toUpperCase());
+  const business = field(model ? pageName.slice(0, 25) : body.business, "nome da página", 25);
   const [intro, details] = languages[country] ?? ["Discover", "Explore the details of"];
   const cut = (value: string, n: number) =>
     value.length <= n
@@ -78,20 +94,21 @@ export function makePlan(body: Input): AdsOrder {
           .replace(/\s+\S*$/, "")
           .trimEnd() + "…";
   return {
-    id: "ads-" + randomUUID(),
+    id,
     profileNo,
     customerId,
     product,
     business,
     country,
     domain,
-    channelId: channel(body.channelId),
-    modelId: body.modelId ? field(body.modelId, "modelo", 128) : "",
+    channelId: profileNo ? "" : channel(body.channelId),
+    modelName: model?.name,
+    modelId: model?.id ?? (body.modelId ? field(body.modelId, "modelo", 128) : ""),
     branchId: body.branchId ? field(body.branchId, "ramo", 150) : "",
     rootId: "",
-    title: cut(intro + " " + product, 40),
-    description: cut(details + " " + product + " · " + business, 90),
-    videoTitle: cut(product + " | " + business, 100),
+    title: cut(model?.title ?? intro + " " + product, 40),
+    description: cut(model?.intro ?? details + " " + product + " · " + business, 90),
+    videoTitle: cut((model?.title ?? product) + " | " + business, 100),
     complete: ["brief"],
   };
 }
@@ -142,7 +159,13 @@ export async function recordStep(tx: Tx, userId: string, order: AdsOrder, step: 
     data: {
       boardId,
       parentId: root.id,
-      title: "✓ " + adsSteps[step] + "\n" + (step === "billing" ? "Confirmado por você" : "Agente Google Ads"),
+      title:
+        "✓ " +
+        adsSteps[step] +
+        "\n" +
+        (step === "billing" || step === "channel" || (step === "video" && order.videoSource === "manual")
+          ? "Confirmado por você"
+          : "Agente Google Ads"),
       color: "green",
       ...place(root.x + 420, root.y + Math.max(0, order.complete.length - 1) * 120),
       link:

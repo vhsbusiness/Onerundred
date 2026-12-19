@@ -13,18 +13,24 @@ const text = (s: string, max: number) =>
   typeof s === "string" && s.trim() && s.length <= max && !/[<>\p{Cc}\p{Zp}\p{Zl}]/u.test(s);
 
 // Apenas o PNG local do Easefy. Conferir estrutura, dimensões e integridade sem abrir URLs.
-function pngData(logo?: string) {
+export function pngData(logo?: string) {
   const prefix = "data:image/png;base64,";
   if (typeof logo !== "string" || !logo.startsWith(prefix) || logo.length > 7_000_000) throw invalidLogo();
   const data = logo.slice(prefix.length);
   const bytes = Buffer.from(data, "base64");
-  if (bytes.length < 57 || bytes.length > 5_000_000 || bytes.toString("base64") !== data ||
-      bytes.subarray(0, 8).toString("hex") !== "89504e470d0a1a0a" ||
-      bytes.readUInt32BE(8) !== 13 || bytes.toString("latin1", 12, 16) !== "IHDR") throw invalidLogo();
+  if (
+    bytes.length < 57 ||
+    bytes.length > 5_000_000 ||
+    bytes.toString("base64") !== data ||
+    bytes.subarray(0, 8).toString("hex") !== "89504e470d0a1a0a" ||
+    bytes.readUInt32BE(8) !== 13 ||
+    bytes.toString("latin1", 12, 16) !== "IHDR"
+  )
+    throw invalidLogo();
   const size = bytes.readUInt32BE(16);
   if (size < 128 || size > 4096 || bytes.readUInt32BE(20) !== size) throw invalidLogo();
   let pixels = false;
-  for (let offset = 8; offset + 12 <= bytes.length;) {
+  for (let offset = 8; offset + 12 <= bytes.length; ) {
     const length = bytes.readUInt32BE(offset);
     const end = offset + 8 + length;
     if (end + 4 > bytes.length || crc32(bytes.subarray(offset + 4, end)) !== bytes.readUInt32BE(end)) throw invalidLogo();
@@ -42,26 +48,52 @@ function pngData(logo?: string) {
 
 function campaignData(order: AdsOrder, logo?: string) {
   const { customerId, product, business, country, title, description, videoId, domain, page } = order;
-  if (!order.complete.includes("goals") || !order.complete.includes("billing") ||
-      !text(product, 80) || !text(business, 25) || !text(title, 40) || !text(description, 90) ||
-      typeof country !== "string" || !/^[A-Z]{2}$/.test(country) ||
-      typeof videoId !== "string" || !/^[\w-]{11}$/.test(videoId) ||
-      typeof domain !== "string" || domain.length > 253 ||
-      !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.){2,}[a-z]{2,63}$/.test(domain) ||
-      /\.(?:local|internal|localhost)$/.test(domain) || page?.link !== "https://" + domain + "/") throw invalid();
+  if (
+    !order.complete.includes("goals") ||
+    !order.complete.includes("billing") ||
+    !text(product, 80) ||
+    !text(business, 25) ||
+    !text(title, 40) ||
+    !text(description, 90) ||
+    typeof country !== "string" ||
+    !/^[A-Z]{2}$/.test(country) ||
+    typeof videoId !== "string" ||
+    !/^[\w-]{11}$/.test(videoId) ||
+    typeof domain !== "string" ||
+    domain.length > 253 ||
+    !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.){2,}[a-z]{2,63}$/.test(domain) ||
+    /\.(?:local|internal|localhost)$/.test(domain) ||
+    page?.link !== "https://" + domain + "/store"
+  )
+    throw invalid();
   const goalId = (value?: string) => {
     const prefix = "customers/" + customerId + "/conversionActions/";
     const id = typeof value === "string" && value.startsWith(prefix) ? value.slice(prefix.length) : value;
     if (typeof id !== "string" || !/^[1-9]\d{0,18}$/.test(id)) throw invalid();
     return id;
   };
-  const purchase = goalId(order.purchase), pageView = goalId(order.pageView);
+  const purchase = goalId(order.purchase),
+    pageView = goalId(order.pageView);
   if (purchase === pageView) throw invalid();
   const marker = "Onerundred-" + digest(order.id) + "-";
   // Mesmo nome da integração REST, inclusive ao retomar por outro método.
-  const signature = digest(JSON.stringify([country, product, title, description, business, videoId, page.link, logo, 30_000_000]));
+  const signature = digest(
+    JSON.stringify([country, product, title, description, business, videoId, page.link, logo, 30_000_000]),
+  );
   const name = marker + signature + " " + country + " " + Array.from(product).slice(0, 40).join("").trim();
-  return { marker, name, title, description, business, country, url: page.link, videoId, purchase, pageView, logo: pngData(logo) };
+  return {
+    marker,
+    name,
+    title,
+    description,
+    business,
+    country,
+    url: page.link,
+    videoId,
+    purchase,
+    pageView,
+    logo: pngData(logo),
+  };
 }
 
 // Trechos fixos. Nunca interpolar texto do cartão em uma expressão JavaScript ou consulta GAQL.
@@ -212,20 +244,33 @@ const receipt = String.raw`
 }`;
 
 export function buildAdsScript(order: AdsOrder, action: "goals" | "campaign", logo?: string): string {
-  if (!order || typeof order.id !== "string" || !/^ads-[\w-]{1,120}$/.test(order.id) ||
-      typeof order.customerId !== "string" || !/^\d{10}$/.test(order.customerId) ||
-      !Array.isArray(order.complete) || !order.complete.includes("video") ||
-      (action !== "goals" && action !== "campaign")) throw invalid();
+  if (
+    !order ||
+    typeof order.id !== "string" ||
+    !/^ads-[\w-]{1,120}$/.test(order.id) ||
+    typeof order.customerId !== "string" ||
+    !/^\d{10}$/.test(order.customerId) ||
+    !Array.isArray(order.complete) ||
+    !order.complete.includes("video") ||
+    (action !== "goals" && action !== "campaign")
+  )
+    throw invalid();
   const data = {
-    orderId: order.id, customerId: order.customerId,
+    orderId: order.id,
+    customerId: order.customerId,
     ...(action === "campaign" && campaignData(order, logo)),
   };
-  const intro = action === "campaign"
-    ? "// Oferta comercial sem publicidade política na UE. Campanha pausada, média diária de R$ 30."
-    : "// Confere as conversões do site e cria apenas as ações ausentes. Não registra eventos.";
+  const intro =
+    action === "campaign"
+      ? "// Oferta comercial sem publicidade política na UE. Campanha pausada, média diária de R$ 30."
+      : "// Confere as conversões do site e cria apenas as ações ausentes. Não registra eventos.";
   return [
-    intro, "// Use a conta indicada. O modo de visualização não grava nem emite comprovante.",
-    "function main() {", "  const plan = " + JSON.stringify(data) + ";", common,
-    action === "goals" ? goalsScript : campaignScript, receipt,
+    intro,
+    "// Use a conta indicada. O modo de visualização não grava nem emite comprovante.",
+    "function main() {",
+    "  const plan = " + JSON.stringify(data) + ";",
+    common,
+    action === "goals" ? goalsScript : campaignScript,
+    receipt,
   ].join("\n");
 }

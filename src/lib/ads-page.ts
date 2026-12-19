@@ -59,16 +59,40 @@ async function request(path: string, body?: object) {
   return JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
 }
 
-export async function pageModels() {
-  const data = await request("modelos?limite=100");
-  if (!Array.isArray(data.itens)) throw invalid();
-  return data.itens
-    .slice(0, 100)
-    .flatMap((row) =>
-      typeof row?.id === "string" && /^[\w-]{1,128}$/.test(row.id) && typeof row.nome === "string"
-        ? [{ id: row.id as string, name: row.nome.slice(0, 100) as string }]
-        : [],
-    );
+export type EaseModel = { id: string; name: string; uses: number; title: string; intro: string; section: string };
+export async function pageModels(): Promise<EaseModel[]> {
+  const catalog = new Map<string, EaseModel>();
+  let offset = 0;
+  const text = (value: unknown, limit: number) => {
+    if (typeof value !== "string" || !value.trim() || value.length > limit || /[<>\u0000]/u.test(value)) throw invalid();
+    return value.trim().replace(/\s+/g, " ");
+  };
+  for (let count = 0; count < 50; count++) {
+    const data = await request("modelos?limite=100" + (offset ? "&offset=" + offset : ""));
+    if (!Array.isArray(data.itens) || data.itens.length > 100) throw invalid();
+    for (const m of data.itens) {
+      if (
+        typeof m?.id !== "string" ||
+        !/^[\w-]{1,128}$/.test(m.id) ||
+        catalog.has(m.id) ||
+        !Number.isSafeInteger(m.usos) ||
+        m.usos < 0
+      )
+        throw invalid();
+      catalog.set(m.id, {
+        id: m.id,
+        name: text(m.nome, 150),
+        uses: m.usos,
+        title: text(m.titulo, 250),
+        intro: text(m.abertura, 2000),
+        section: text(m.secao, 120),
+      });
+    }
+    if (data.proximoOffset == null) return [...catalog.values()];
+    if (!data.itens.length || data.proximoOffset !== offset + data.itens.length) throw invalid();
+    offset = data.proximoOffset;
+  }
+  throw invalid();
 }
 
 export async function easePage(order: AdsOrder, action: "create" | "publish" | "get") {
@@ -78,7 +102,7 @@ export async function easePage(order: AdsOrder, action: "create" | "publish" | "
     action === "create"
       ? await request("aquecimento", {
           pedidoId: order.id.slice(4),
-          nome: order.product,
+          nome: order.profileNo ? order.business : order.product,
           modeloId: order.modelId,
           dominio: order.domain,
           notaEditorial: [order.business, order.country, order.title, order.description].join(" · "),
@@ -120,7 +144,13 @@ export async function easePage(order: AdsOrder, action: "create" | "publish" | "
     host: cnameNome,
     target: cnameAlvo,
   };
-  if (data.status === "PUBLICADA" && data.dominioAtivo === true && link === "https://" + dominio + "/") page.link = link;
+  if (
+    data.status === "PUBLICADA" &&
+    data.dominioAtivo === true &&
+    link === "https://" + dominio + "/" &&
+    data.linkStore === link + "store"
+  )
+    page.link = data.linkStore as string;
   else if (pendencia === "DNS" || pendencia === "SSL") page.pending = pendencia;
   else if (action === "publish" || data.status !== "RASCUNHO") throw invalid();
   return { page, logo };
