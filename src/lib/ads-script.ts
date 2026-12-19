@@ -1,12 +1,11 @@
 // Gera texto para o editor oficial do Google Ads. A autorização ocorre na conta do anunciante.
 // https://developers.google.com/google-ads/scripts/docs/concepts/mutate
 import "server-only";
-import { createHash } from "node:crypto";
+import { videoCampaign } from "./ads-copy";
 import { crc32 } from "node:zlib";
 import type { AdsOrder } from "./ads-types";
 import { ApiError } from "./errors";
 
-const digest = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 20);
 const invalid = () => new ApiError(400, "Confira a ordem, a conta e as etapas anteriores antes de gerar o script.");
 const invalidLogo = () => new ApiError(400, "Confira o logo PNG quadrado da página no Easefy.");
 const text = (s: string, max: number) =>
@@ -75,24 +74,18 @@ function campaignData(order: AdsOrder, logo?: string) {
   const purchase = goalId(order.purchase),
     pageView = goalId(order.pageView);
   if (purchase === pageView) throw invalid();
-  const marker = "Onerundred-" + digest(order.id) + "-";
-  // Mesmo nome da integração REST, inclusive ao retomar por outro método.
-  const signature = digest(
-    JSON.stringify([country, product, title, description, business, videoId, page.link, logo, 30_000_000]),
-  );
-  const name = marker + signature + " " + country + " " + Array.from(product).slice(0, 40).join("").trim();
+  if (!logo) throw invalidLogo();
+  const image = pngData(logo);
   return {
-    marker,
-    name,
-    title,
-    description,
-    business,
-    country,
+    ...videoCampaign({
+      orderId: order.id, modelId: order.modelId, product, country, title, description,
+      videoId, url: page.link, logoUrl: logo,
+    }),
     url: page.link,
     videoId,
     purchase,
     pageView,
-    logo: pngData(logo),
+    logo: image,
   };
 }
 
@@ -224,8 +217,7 @@ const campaignScript = String.raw`
       {adGroupAdOperation:{create:{
         adGroup:group, status:"PAUSED", ad:{name:plan.marker+"video", finalUrls:[plan.url],
           demandGenVideoResponsiveAd:{
-            businessName:{text:plan.business}, headlines:[{text:plan.title}], longHeadlines:[{text:plan.title}],
-            descriptions:[{text:plan.description}], videos:[{asset:video}], logoImages:[{asset:logo}]
+            ...plan.creative, videos:[{asset:video}], logoImages:[{asset:logo}]
           }
         }
       }}}

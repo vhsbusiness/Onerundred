@@ -23,7 +23,14 @@ export type AdsPage = {
   link?: string;
   pending?: "DNS" | "SSL";
 };
+export type AdsCampaignCopy = {
+  business: string;
+  headlines: string[];
+  longHeadlines: string[];
+  descriptions: string[];
+};
 export type AdsOrder = {
+  campaignCopy?: AdsCampaignCopy;
   id: string;
   automatic?: boolean;
   commercial?: boolean;

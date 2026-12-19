@@ -6,7 +6,7 @@ const sharp = require("sharp");
 const hook = require("node:module").registerHooks({
   resolve(name, context, next) {
     if (name === "server-only") return { url: "data:text/javascript,export%20{};", shortCircuit: true };
-    return next(name === "./errors" ? "./errors.ts" : name, context);
+    return next(name === "./errors" || name.startsWith("./ads-copy") ? name + ".ts" : name, context);
   },
 });
 const { buildAdsScript } = require("../src/lib/ads-script.ts");
@@ -199,4 +199,36 @@ test("Scripts Ads · falha atômica não emite comprovante nem repete a gravaç�
     assert.equal(s.batches.length, 1);
     assert.equal(s.logs.length, 0);
   }
+});
+
+const assertCopy = ad => {
+  const values = [];
+  for (const [key,limit] of [["headlines",40],["longHeadlines",90],["descriptions",90]]) {
+    assert.equal(ad[key].length,5,key);
+    for (const {text} of ad[key]) {
+      assert.ok(text.trim().length && text.length <= limit && !text.includes("…"),text);
+      values.push(text.toLowerCase());
+    }
+  }
+  assert.equal(new Set(values).size,15);
+};
+
+test("Scripts Ads · converte UK para GB e preenche os 15 textos e a empresa da página na ordem existente", async () => {
+  const data = { ...order, country: "UK", profileNo: "115", modelId: "fotografia-noturna",
+    title:"Let the light define the scene",description:"Choose a familiar, well-lit public place or a view from indoors. A single lamp,…",
+    business:"Marca antiga",domain:"learn.veldraston.shop",page:{link:"https://learn.veldraston.shop/store"} };
+  const s = simulator({country:"GB"});
+  const script = buildAdsScript(data,"campaign",await logo());
+  s.run(script);
+  s.run(script);
+  assert.equal(s.batches.length,1);
+  const ops = s.batches[0].batch;
+  const campaign = ops.find(op=>op.campaignOperation).campaignOperation.create;
+  assert.deepEqual(campaign.maximizeConversions,{});
+  assert.equal(campaign.status,"PAUSED");
+  assert.ok(s.calls.some(c => c.query.includes("geo_target_constant.country_code = 'GB'")));
+  const ad = ops.find(op=>op.adGroupAdOperation).adGroupAdOperation.create.ad.demandGenVideoResponsiveAd;
+  assert.equal(ad.businessName.text,"Veldraston");
+  assertCopy(ad);
+  assert.ok(ad.headlines.some(h=>/night/i.test(h.text)));
 });

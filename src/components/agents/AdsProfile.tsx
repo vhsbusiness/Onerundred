@@ -125,8 +125,9 @@ export function ProfileAction({ view, step }: { view: AdsView; step: "goals" | "
       )}
       {campaign && (
         <p>
-          O script cria uma campanha pausada para {o.country} com destino {o.page?.link}. Após ativação, a média será
-          de R$ {dailyBudget} por dia, com gasto diário de até R$ {dailyBudget * 2}.
+          Ao executar o script no Google Ads, você cria uma campanha pausada de vídeo no YouTube para {o.country},
+          com foco em maximizar conversões em {o.page?.link}. Após ativação, a média será de R$ {dailyBudget} por
+          dia, com gasto diário de até R$ {dailyBudget * 2}.
         </p>
       )}
       {declared && <input type="hidden" name="commercial" value="on" />}

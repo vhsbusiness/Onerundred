@@ -830,7 +830,7 @@ test("Ads · fila completa só conclui após pagamento, tags e campanha pausada,
   assert.equal((await ad.card()).listId, board.lists[2].id);
   assert.ok((await ad.card()).completedAt);
   assert.deepEqual(api.campaign.mock.calls[1].arguments[0], {
-    customerId: "1234567890", product: adsInput.product, business: adsInput.business, country: "BR",
+    customerId: "1234567890", product: adsInput.product, business: adsInput.business, country: "BR", modelId: adsInput.modelId,
     url: published.link, logoUrl: png, videoId: adVideo.videoId, title: texts.title, description: texts.description,
     orderId: ad.id, dailyBudget: 30,
   });
@@ -1010,6 +1010,10 @@ test("Aquecimento · sorteia só no estoque, prioriza o modelo inédito e interr
   assert.equal(o.customerId,"");
   assert.equal(o.channelId,"");
   assert.equal(o.title,editorial.title);
+  assert.equal(o.campaignCopy.business, o.business);
+  assert.equal(o.campaignCopy.headlines[0],o.title);
+  assert.equal(o.campaignCopy.longHeadlines.length,5);
+  assert.equal(o.campaignCopy.descriptions.length,5);
   assert.equal(o.description,editorial.intro);
   assert.equal(o.product,editorial.name);
   assert.match(o.domain,/^(store|shop|app|buy|learn|now|news)\.(primeiro|segundo)-teste\.shop$/);
