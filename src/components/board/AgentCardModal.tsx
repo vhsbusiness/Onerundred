@@ -2,6 +2,7 @@
 
 import { Archive, ArrowUpRight, Bot, Check, Copy, Gift, ImagePlus, Images, Plus, RefreshCw, Send, Trash2, X } from "lucide-react";
 import Link from "next/link";
+import { taskBoardLink } from "@/lib/task-board-link";
 import { useEffect, useRef, useState } from "react";
 import { askConfirm, notify } from "@/components/ui/ConfirmProvider";
 import { Modal } from "@/components/ui/Modal";
@@ -15,7 +16,6 @@ import { AgentColorPlan } from "./AgentColorPlan";
 
 type Props = {
   card: CardDTO;
-  embedded?: boolean;
   initialColors?: boolean;
   lists: ListDTO[];
   onClose: () => void;
@@ -82,7 +82,7 @@ function ResolveOffer({ busy, resolve, reset }: { busy: boolean; resolve: (url: 
   );
 }
 
-export function AgentCardModal({ card, lists, onClose, onChanged, onCopy, onArchive, embedded, initialColors }: Props) {
+export function AgentCardModal({ card, lists, onClose, onChanged, onCopy, onArchive, initialColors }: Props) {
   const [detail, setDetail] = useState<AgentDetail>();
   const [edits, setEdits] = useState<Partial<AgentDetail["offer"]>>({});
   const [suggestion, setSuggestion] = useState<ColorPlan>();
@@ -487,9 +487,7 @@ export function AgentCardModal({ card, lists, onClose, onChanged, onCopy, onArch
                   <div className="min-w-0 flex-1">
                     {s.cardId ? (
                       <Link
-                        href={`/quadros/${s.boardId}?card=${s.cardId}`}
-                        target={embedded ? "_blank" : undefined}
-                        rel={embedded ? "noopener" : undefined}
+                        {...taskBoardLink(s.boardId, detail.destinations.some(b => b.id === s.boardId), s.cardId)}
                         className="font-medium text-blue hover:underline"
                       >
                         {s.title} <ArrowUpRight size={14} className="inline" />

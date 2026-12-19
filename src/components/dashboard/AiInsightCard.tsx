@@ -2,6 +2,7 @@
 
 import { Brain, ChevronDown, ChevronUp, Coffee, Eye, Moon, RefreshCw, Sparkles, Sun, Sunrise } from "lucide-react";
 import Link from "next/link";
+import { taskBoardLink } from "@/lib/task-board-link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { http, TONE_PILL, TONE_TEXT } from "@/lib/client";
 import { scoreTone } from "@/lib/metrics";
@@ -88,7 +89,6 @@ export function AiInsightCard({ todayCards, initialStatus, dayKey }: { todayCard
     }
   }, [load, generate, initialStatus, retro]);
 
-  const boardOf = (cardId: string) => todayCards.find((c) => c.id === cardId)?.boardId;
 
   if (status && !status.enabled) {
     return (
@@ -223,7 +223,7 @@ export function AiInsightCard({ todayCards, initialStatus, dayKey }: { todayCard
                 </div>
                 <ol className="space-y-1.5">
                   {insight.nextTasks.map((t, i) => {
-                    const boardId = boardOf(t.cardId);
+                    const card = todayCards.find((c) => c.id === t.cardId);
                     const inner = (
                       <>
                         <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-fill-3 text-[11px] font-semibold">
@@ -237,9 +237,9 @@ export function AiInsightCard({ todayCards, initialStatus, dayKey }: { todayCard
                     );
                     return (
                       <li key={t.cardId}>
-                        {boardId ? (
+                        {card?.boardId ? (
                           <Link
-                            href={`/quadros/${boardId}?card=${t.cardId}`}
+                            {...taskBoardLink(card.boardId, card.personalTaskBoard, t.cardId)}
                             className="flex items-start gap-2 rounded-lg border border-line bg-well px-2.5 py-1.5 transition hover:border-line-2"
                           >
                             {inner}

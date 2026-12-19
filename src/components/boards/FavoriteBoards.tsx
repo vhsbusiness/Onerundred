@@ -8,7 +8,7 @@ import { http } from "@/lib/client";
 import { notify } from "@/components/ui/ConfirmProvider";
 import type { BoardType } from "@/lib/types";
 
-type FavoriteBoard = { id: string; name: string; type: BoardType; symbol: string | null };
+type FavoriteBoard = { personalTaskBoard: boolean; id: string; name: string; type: BoardType; symbol: string | null };
 const FavoriteContext = createContext<{
   boards: FavoriteBoard[]; ready: boolean; busy: boolean; toggle: (id: string) => Promise<void>;
 }>({ boards: [], ready: false, busy: false, toggle: async () => {} });

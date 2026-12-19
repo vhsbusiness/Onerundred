@@ -1,3 +1,4 @@
+import { noteAgentWork } from "./agent-idle";
 import { campaignCopy } from "./ads-copy";
 import { agentBoardId, agentOwner } from "./agent-board";
 import {
@@ -463,6 +464,7 @@ export async function startProfileVideo(userId: string, id: string, body: Input,
     },
   });
   if (!claimed.count) throw conflict();
+  await noteAgentWork(userId);
   const where = { ...current, status: "adsBusy", updatedAt: lock };
   let phase: "domain" | "cloud" | "storage" = "domain";
   try {
@@ -604,6 +606,8 @@ export async function advanceAds(
     },
   });
   if (!claimed.count) throw conflict();
+  // Editar campos e consultar a mesma operação pendente não iniciam outro ciclo.
+  if (!edit && !pollingStep) await noteAgentWork(userId);
   let message: string;
   let completed = false;
   let pending = false;

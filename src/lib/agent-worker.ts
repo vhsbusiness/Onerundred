@@ -1,3 +1,4 @@
+import { checkIdleAgents, noteAgentWork } from "./agent-idle";
 import { notifyAgentTask } from "./agent-task-notification";
 import { agentOwner } from "./agent-board";
 import { attachDraft, changeJob, personalBoard, reviewOffer } from "./agent-jobs";
@@ -39,7 +40,7 @@ async function advance(userId: string, cardId: string) {
         });
         if (!task || (task.archivedAt && !task.completedAt)) {
           await changeJob(tx, cardId, "error", "Etapa indisponível. Revise o cartão pessoal ou desvincule a etapa.");
-          return;
+          return { failed: true };
         }
         if (!task.completedAt) {
           await tx.agentJob.update({ where: { cardId }, data: { status: "waiting" } });
@@ -52,7 +53,7 @@ async function advance(userId: string, cardId: string) {
       const list = await tx.list.findFirst({ where: { id: step.listId, board, kind: { not: "done" } } });
       if (!list) {
         await changeJob(tx, cardId, "error", "A lista da sua etapa não está disponível. Escolha uma lista privada.");
-        return;
+        return { failed: true };
       }
       const last = await tx.card.aggregate({ where: { listId: list.id }, _max: { position: true } });
       const task = await tx.card.create({
@@ -78,7 +79,7 @@ async function advance(userId: string, cardId: string) {
     if (missing || !offer.authorized || JSON.stringify(ids) !== JSON.stringify(offer.imageIds) ||
         (offer.colors && !validColorPlan(offer.colors, ids, offer.giftId))) {
       await changeJob(tx, cardId, "error", missing || "Revise os dados atualizados e autorize o envio.");
-      return;
+      return { failed: true };
     }
     await changeJob(tx, cardId, "running", "Preparando o rascunho no Easefy.");
     const products = photos.filter((p) => p.id !== offer.giftId);
@@ -100,6 +101,8 @@ async function advance(userId: string, cardId: string) {
 async function processTask(userId: string, cardId: string) {
   const request = await advance(userId, cardId);
   if (!request) return;
+  await noteAgentWork(userId);
+  if ("failed" in request) return;
   if (request.stepTaskId !== undefined) return notifyAgentTask(userId, request.stepTaskId, "offer");
   // No open DB transaction during a potentially paid, non-idempotent request.
   try {
@@ -180,6 +183,7 @@ export function startAgentWorker() {
   const g = globalThis as typeof globalThis & { __agentTimer?: ReturnType<typeof setInterval> };
   if (g.__agentTimer) return;
   g.__agentTimer = setInterval(() => {
+    void checkIdleAgents().catch(() => console.error("Não foi possível verificar os avisos dos agentes."));
     void processAgentQueue().catch(() => console.error("Não foi possível consultar a fila de Agentes."));
     void refreshOffers().catch(() => console.error("Não foi possível atualizar o estado das ofertas."));
     void refreshAds().catch(() => console.error("Não foi possível atualizar as campanhas."));

@@ -636,7 +636,7 @@ export function BoardView({ viewerId, boardId, initialBoard, initialCardId = nul
       {openCard && (isAgents && adsCard(openCard.id) ? (
         <AdsModal key={openCard.id} initialId={openCard.id} onClose={closeCard} onChanged={load} />
       ) : isAgents ? (
-        <AgentCardModal key={openCard.id} embedded={embedded} initialColors={focusColors && openCard.id === initialCardId}
+        <AgentCardModal key={openCard.id} initialColors={focusColors && openCard.id === initialCardId}
           card={openCard} lists={board.lists} onClose={closeCard}
           onChanged={load} onArchive={() => archiveCard(openCard.id)} onCopy={() => copyCard(openCard.id)} />
       ) : (

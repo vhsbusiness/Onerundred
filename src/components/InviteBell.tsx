@@ -1,6 +1,6 @@
 "use client";
 
-import { Bell, Check, X } from "lucide-react";
+import { Bell, Check, ChevronRight, Orbit, X } from "lucide-react";
 import Link from "next/link";
 import type { pendingBoardRequests } from "@/lib/collaboration-boards";
 import type { pendingCollaborations } from "@/lib/collaborators";
@@ -11,14 +11,65 @@ import { notify } from "@/components/ui/ConfirmProvider";
 import { Avatar } from "@/components/profile/ProfilePage";
 import type { BoardInviteDTO } from "@/lib/types";
 
-/** Sininho ao lado do avatar: convites de quadro pendentes. */
-export function InviteBell({ inRail = false }: { inRail?: boolean }) {
+type AgentInbox = {
+  unread: number;
+  items: { id: string; title: string; body: string; at: string; read: boolean }[];
+};
+const inboxUrl = "/api/agentes/avisos";
+const noticeDate = new Intl.DateTimeFormat("pt-BR", {
+  day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit",
+});
+
+/** O selo soma os convites pendentes e os avisos de agentes ainda não lidos. */
+export function InviteBell({ inRail = false, admin = false }: { inRail?: boolean; admin?: boolean }) {
   const router = useRouter();
   const [invites, setInvites] = useState<BoardInviteDTO[]>([]);
   const [collaborations, setCollaborations] = useState<Awaited<ReturnType<typeof pendingCollaborations>>>([]);
   const [edits, setEdits] = useState<Awaited<ReturnType<typeof pendingBoardRequests>>>([]);
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const [inbox, setInbox] = useState<AgentInbox | null>(null);
+  const [inboxError, setInboxError] = useState(false);
+  const revision = useRef(0);
+
+  const loadInbox = useCallback(async () => {
+    if (!admin) return;
+    const current = ++revision.current;
+    try {
+      const next = await http.get<AgentInbox>(inboxUrl);
+      if (current !== revision.current) return;
+      setInbox(next);
+      setInboxError(false);
+    } catch {
+      if (current === revision.current) setInboxError(true);
+    }
+  }, [admin]);
+
+  useEffect(() => {
+    if (!admin) return;
+    // A navegação monta sinos em três lugares. Apenas o visível consulta os agentes.
+    const refresh = () => {
+      if (document.visibilityState === "visible" && ref.current?.getClientRects().length) void loadInbox();
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 15000);
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("focus", refresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [admin, loadInbox]);
+
+  async function markRead(selection: { id: string } | { throughId: string }) {
+    try {
+      await http.post(inboxUrl, selection);
+      await loadInbox();
+    } catch {
+      notify("Não foi possível marcar a leitura dos avisos.", "error");
+    }
+  }
 
   const load = useCallback(async () => {
     try {
@@ -73,32 +124,43 @@ export function InviteBell({ inRail = false }: { inRail?: boolean }) {
     }
   }
 
-  const count = invites.length + collaborations.length + edits.length;
+  const pending = invites.length + collaborations.length + edits.length;
+  const notices = admin ? inbox : null;
+  const count = pending + (notices?.unread ?? 0);
 
   return (
     <div className="relative" ref={ref}>
       <button
         type="button"
-        onClick={() => { if (!open) void load(); setOpen(!open); }}
+        onClick={() => {
+          if (!open) {
+            void load();
+            void loadInbox();
+          }
+          setOpen(!open);
+        }}
         className="btn btn-ghost relative h-9 w-9 p-0"
-        aria-label={count ? `${count} convite(s) pendente(s)` : "Notificações"}
+        aria-label={count ? `Notificações (${count})` : "Notificações"}
         aria-expanded={open}
-        title="Convites"
+        title="Notificações"
       >
         <Bell size={17} className={count ? "text-orange" : "text-ink-2"} />
         {count > 0 && (
           <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-orange px-1 text-[10px] font-semibold text-bg">
-            {count}
+            {count > 99 ? "99+" : count}
           </span>
         )}
       </button>
       {open && (
         <div className={`absolute z-40 max-h-[60vh] w-80 max-w-[calc(100vw_-_6rem)] sm:max-w-[90vw] overflow-y-auto rounded-xl border border-line-2 bg-surface-3 p-2 text-sm shadow-2xl ${inRail ? "bottom-11 left-0" : "right-0 top-11"}`}>
-          <div className="px-2 py-1 text-xs font-medium uppercase tracking-wide text-ink-3">Convites</div>
-          {count === 0 ? (
-            <p className="px-2 py-3 text-sm text-ink-3">Nenhum convite pendente.</p>
-          ) : (
-            <ul className="space-y-1">
+          <h2 className="px-2 py-1.5 font-semibold">Notificações</h2>
+          {pending === 0 && !notices?.items.length && !(admin && inboxError) && (
+            <p className="px-2 py-3 text-sm text-ink-2">
+              {admin && !notices ? "Carregando avisos…" : "Nenhuma notificação por enquanto."}
+            </p>
+          )}
+          {pending > 0 && (
+            <ul aria-label="Convites e pedidos de edição" className="space-y-1">
               {edits.map(request => <li key={request.id} className="rounded-lg border border-line bg-well p-2">
                 <p>@{request.collaboration.manager.username} quer editar {request.board.name}.</p>
                 <Link href="/configuracoes/colaboradores" className="btn mt-2" onClick={() => setOpen(false)}>Revisar pedido de edição</Link>
@@ -131,6 +193,56 @@ export function InviteBell({ inRail = false }: { inRail?: boolean }) {
                 </li>
               ))}
             </ul>
+          )}
+          {admin && inboxError && (
+            <p role="status" className="px-2 py-2 text-xs text-ink-2">
+              Não foi possível atualizar os avisos dos agentes.{" "}
+              <button type="button" className="text-blue underline" onClick={() => void loadInbox()}>Tentar de novo</button>
+            </p>
+          )}
+          {notices && notices.items.length > 0 && (
+            <section className={pending ? "mt-2 border-t border-line pt-1" : undefined}>
+              <div className="flex flex-wrap items-center justify-between gap-x-2 px-2">
+                <h3 className="flex items-center gap-1.5 py-2 text-xs font-semibold text-ink-2">
+                  <Orbit aria-hidden size={14} /> Agentes
+                </h3>
+                {notices.unread > 0 && (
+                  <button
+                    type="button"
+                    className="py-2 text-xs font-medium text-blue hover:underline"
+                    onClick={() => void markRead({ throughId: notices.items[0].id })}
+                  >
+                    Marcar todos como lidos
+                  </button>
+                )}
+              </div>
+              <ul className="divide-y divide-line">
+                {notices.items.map(item => (
+                  <li key={item.id}>
+                    <Link
+                      href="/agentes"
+                      prefetch={false}
+                      className="group flex items-center gap-2 rounded-lg px-2 py-2.5 hover:bg-fill-2 focus-visible:bg-fill-2"
+                      onClick={() => {
+                        if (!item.read) void markRead({ id: item.id });
+                        setOpen(false);
+                      }}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="mb-1 flex items-center gap-1.5 text-xs tabular-nums text-ink-2">
+                          {!item.read && <span className="size-1.5 rounded-full bg-orange"><span className="sr-only">Não lido</span></span>}
+                          <time dateTime={item.at}>{noticeDate.format(new Date(item.at))}</time>
+                        </div>
+                        <p className={item.read ? "font-medium text-ink-2" : "font-semibold text-ink"}>{item.title}</p>
+                        <p className="mt-1 text-xs leading-relaxed text-ink-2">{item.body}</p>
+                        <span className="sr-only">Abrir Agentes</span>
+                      </div>
+                      <ChevronRight size={15} aria-hidden className="shrink-0 text-ink-3 group-hover:text-ink" />
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            </section>
           )}
         </div>
       )}

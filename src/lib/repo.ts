@@ -156,6 +156,17 @@ export function boardAccess(userId: string) {
   ] };
 }
 
+// Mesmo critério dos destinos pessoais dos agentes. Só o booleano vai para o cliente.
+export const boardLinkFields = {
+  id: true, name: true, type: true, userId: true,
+  _count: { select: { members: true, invites: { where: { status: "pending" } } } },
+} as const;
+type LinkBoard = Prisma.BoardGetPayload<{ select: typeof boardLinkFields }>;
+
+export function isPersonalTaskBoard(userId: string, board: LinkBoard) {
+  return board.type === "tasks" && board.userId === userId && !board._count.members && !board._count.invites;
+}
+
 export function taskBoardAccess(userId: string) {
   return { ...boardAccess(userId), type: "tasks" };
 }
@@ -508,9 +519,11 @@ export async function listFavoriteBoards(userId: string) {
   } catch { /* Invalid saved setting behaves as an empty list. */ }
   const boards = await prisma.board.findMany({
     where: { id: { in: ids }, ...boardAccess(userId) },
-    select: { id: true, name: true, type: true, symbol: true },
+    select: { ...boardLinkFields, symbol: true },
   });
-  return ids.flatMap((id) => boards.filter((board) => board.id === id));
+  return ids.flatMap((id) => boards.filter((board) => board.id === id)).map(b => ({
+    id: b.id, name: b.name, type: b.type, symbol: b.symbol, personalTaskBoard: isPersonalTaskBoard(userId, b),
+  }));
 }
 
 export async function setFavoriteBoards(userId: string, ids: string[]) {
@@ -565,7 +578,7 @@ export async function listBoards(userId: string): Promise<BoardSummary[]> {
     orderBy: { position: "asc" },
     include: {
       user: { select: { username: true, name: true } },
-      _count: { select: { members: true } },
+      _count: boardLinkFields._count,
       lists: {
         include: { cards: { where: { archivedAt: null }, include: { postponements: { select: { dayKey: true } } } } },
       },
@@ -596,6 +609,7 @@ export async function listBoards(userId: string): Promise<BoardSummary[]> {
       todayScore: b.type !== "tasks" ? null : periodScore(metricCards, start, end, today, { hasTodayList: b.lists.some((l) => l.kind === "today") }).score,
       sharedBy: b.userId === userId ? null : b.user.username,
       memberCount: b._count.members,
+      personalTaskBoard: isPersonalTaskBoard(userId, b),
     };
   });
 }
@@ -631,6 +645,7 @@ export async function createBoard(userId: string, name: string, type: BoardType 
     todayScore: null,
     sharedBy: null,
     memberCount: 0,
+    personalTaskBoard: type === "tasks",
   };
 }
 
@@ -1732,7 +1747,7 @@ export async function getDashboard(userId: string): Promise<DashboardDTO> {
 
   const cards = await prisma.card.findMany({
     where: { list: { board: taskBoardAccess(userId) } },
-    include: { list: { include: { board: true } }, sessions: true, images: { select: { id: true } }, postponements: { select: { dayKey: true } } },
+    include: { list: { include: { board: { select: boardLinkFields } } }, sessions: true, images: { select: { id: true } }, postponements: { select: { dayKey: true } } },
   });
 
   const metricCards: MetricCard[] = cards.map((c) => ({ ...c, listPriority: c.list.priority, listKind: c.list.kind, postponedDays: c.postponements.map((p) => p.dayKey) }));
@@ -1791,6 +1806,7 @@ export async function getDashboard(userId: string): Promise<DashboardDTO> {
       listKind: c.list.kind as ListKind,
       boardId: c.list.boardId,
       boardName: c.list.board.name,
+      personalTaskBoard: isPersonalTaskBoard(userId, c.list.board),
     }));
 
   const counts = { done: 0, inProgress: 0, pending: 0, overdue: 0, postponed: 0 };
@@ -1804,7 +1820,7 @@ export async function getDashboard(userId: string): Promise<DashboardDTO> {
 
   const runningSession = await prisma.taskSession.findFirst({
     where: { endedAt: null, card: { list: { board: taskBoardAccess(userId) } } },
-    include: { card: { include: { list: true } } },
+    include: { card: { include: { list: { include: { board: { select: boardLinkFields } } } } } },
   });
 
   // Tempo que falta para fechar o dia: estimativa menos o já gasto; sem estimativa, a média
@@ -1838,6 +1854,7 @@ export async function getDashboard(userId: string): Promise<DashboardDTO> {
       ? {
           cardId: runningSession.cardId,
           boardId: runningSession.card.list.boardId,
+          personalTaskBoard: isPersonalTaskBoard(userId, runningSession.card.list.board),
           title: runningSession.card.title,
           startedAt: runningSession.startedAt.toISOString(),
         }
@@ -1857,7 +1874,7 @@ export async function getDayReview(userId: string, key: string): Promise<DayRevi
   const [cards, workSessions, leisure] = await Promise.all([
     prisma.card.findMany({
       where: { list: { board: taskBoardAccess(userId) } },
-      include: { list: { include: { board: true } }, sessions: true, postponements: { select: { dayKey: true } } },
+      include: { list: { include: { board: { select: boardLinkFields } } }, sessions: true, postponements: { select: { dayKey: true } } },
     }),
     prisma.workSession.findMany({ where: { userId, startedAt: { gte: start, lt: end }, endedAt: { not: null } }, orderBy: { startedAt: "asc" } }),
     prisma.leisureLog.findMany({ where: { userId, dayKey: key, endAt: { not: null } } }),
@@ -1865,7 +1882,7 @@ export async function getDayReview(userId: string, key: string): Promise<DayRevi
   const metricCards: MetricCard[] = cards.map((c) => ({ ...c, listPriority: c.list.priority, listKind: c.list.kind, postponedDays: c.postponements.map((p) => p.dayKey) }));
   const postponed = cards
     .filter((c) => c.postponements.some((p) => p.dayKey === key) && !(c.completedAt && c.completedAt >= start && c.completedAt < end))
-    .map((c) => ({ id: c.id, title: c.title, priority: c.priority, boardId: c.list.boardId, boardName: c.list.board.name, listName: c.list.name }));
+    .map((c) => ({ id: c.id, title: c.title, priority: c.priority, boardId: c.list.boardId, boardName: c.list.board.name, listName: c.list.name, personalTaskBoard: isPersonalTaskBoard(userId, c.list.board) }));
   const done = cards
     .filter((c) => c.completedAt && c.completedAt >= start && c.completedAt < end)
     .sort((a, b) => a.completedAt!.getTime() - b.completedAt!.getTime())
@@ -1876,6 +1893,7 @@ export async function getDayReview(userId: string, key: string): Promise<DayRevi
       listName: c.list.name,
       boardId: c.list.boardId,
       boardName: c.list.board.name,
+      personalTaskBoard: isPersonalTaskBoard(userId, c.list.board),
       completedAt: c.completedAt!.toISOString(),
       spentMs: sumSessions(c.sessions.filter((s) => s.endedAt)),
       estimatedMinutes: c.estimatedMinutes,
@@ -1912,22 +1930,24 @@ export async function listArchived(userId: string): Promise<ArchivedCard[]> {
     select: {
       id: true, title: true, description: true, priority: true, estimatedMinutes: true,
       createdAt: true, completedAt: true, archivedAt: true, originBoardId: true,
-      list: { select: { name: true, board: { select: { id: true, name: true } } } },
+      list: { select: { name: true, board: { select: boardLinkFields } } },
       sessions: { where: { endedAt: { not: null } }, select: { startedAt: true, endedAt: true } },
     },
   });
   // A permissão da tarefa vem do quadro atual. Só revele a origem se ela também for acessível.
   const movedFrom = [...new Set(cards.flatMap(c => c.originBoardId && c.originBoardId !== c.list.board.id ? [c.originBoardId] : []))];
   const origins = new Map((movedFrom.length ? await prisma.board.findMany({
-    where: { id: { in: movedFrom }, ...boardAccess(userId) }, select: { id: true, name: true },
+    where: { id: { in: movedFrom }, ...boardAccess(userId) }, select: boardLinkFields,
   }) : []).map(board => [board.id, board]));
+  const originLink = (b: LinkBoard) => ({ id: b.id, name: b.name, personalTaskBoard: isPersonalTaskBoard(userId, b) });
   return cards.map(c => ({
     id: c.id, title: c.title, description: c.description, priority: c.priority,
     estimatedMinutes: c.estimatedMinutes, createdAt: c.createdAt.toISOString(),
     completedAt: c.completedAt?.toISOString() ?? null, archivedAt: c.archivedAt?.toISOString() ?? null,
     spentMs: sumSessions(c.sessions), listName: c.list.name,
     boardId: c.list.board.id, boardName: c.list.board.name,
-    origin: (c.originBoardId && origins.get(c.originBoardId)) || c.list.board,
+    personalTaskBoard: isPersonalTaskBoard(userId, c.list.board),
+    origin: originLink((c.originBoardId && origins.get(c.originBoardId)) || c.list.board),
   }));
 }
 

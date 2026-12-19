@@ -142,6 +142,7 @@ export interface BoardListsDTO {
 }
 
 export interface BoardSummary {
+  personalTaskBoard: boolean;
   symbol: string | null;
   type: BoardType;
   id: string;
@@ -158,6 +159,7 @@ export interface BoardSummary {
 }
 
 export interface TodayCard extends CardDTO {
+  personalTaskBoard: boolean;
   listName: string;
   listPriority: number;
   listKind: ListKind;
@@ -194,7 +196,7 @@ export interface DashboardDTO {
   allLists: { today: PeriodScore; week: PeriodScore; month: PeriodScore };
   work: WorkState;
   todayCards: TodayCard[];
-  runningTask: { cardId: string; boardId: string; title: string; startedAt: string } | null;
+  runningTask: { cardId: string; boardId: string; personalTaskBoard: boolean; title: string; startedAt: string } | null;
   counts: { done: number; inProgress: number; pending: number; overdue: number; postponed: number };
   streak: number;
   /** Quanto falta para fechar as tarefas abertas de hoje. */
@@ -220,6 +222,7 @@ export interface DayReviewDTO {
     listName: string;
     boardId: string;
     boardName: string;
+    personalTaskBoard: boolean;
     completedAt: string;
     spentMs: number;
     estimatedMinutes: number | null;
@@ -229,11 +232,12 @@ export interface DayReviewDTO {
   workMs: number;
   leisureMin: number;
   /** Tarefas realocadas nesse dia (saíram da "Hoje" sem ser feitas) e não concluídas nele. */
-  postponed: { id: string; title: string; priority: number; boardId: string; boardName: string; listName: string }[];
+  postponed: { id: string; title: string; priority: number; boardId: string; personalTaskBoard: boolean; boardName: string; listName: string }[];
 }
 
 export interface ArchivedCard extends Pick<CardDTO, "id" | "title" | "description" | "priority" | "createdAt" | "completedAt" | "archivedAt" | "spentMs" | "estimatedMinutes"> {
-  origin: { id: string; name: string };
+  personalTaskBoard: boolean;
+  origin: { id: string; name: string; personalTaskBoard: boolean };
   listName: string;
   boardId: string;
   boardName: string;
@@ -612,7 +616,7 @@ export interface ReminderDTO {
   active: boolean;
   lastSentAt: string | null;
   /** Tarefa associada, se houver. */
-  card: { id: string; title: string; boardId: string; done: boolean } | null;
+  card: { id: string; title: string; boardId: string; personalTaskBoard: boolean; done: boolean } | null;
 }
 
 /** Tarefa aberta resumida, para associar a um lembrete. */

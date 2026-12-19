@@ -1475,3 +1475,103 @@ test("Automático · recusa de acesso ao vídeo fica no cartão e no histórico 
   assert.deepEqual(Buffer.from(await readAdsVideo(id,ad.id)),Buffer.from(upload.bytes));
   assert.equal(generate.mock.callCount(),2);
 });
+
+const notices = () => lib("agent-idle");
+const later = (ms = 10_000) => new Date(Date.now() + ms);
+
+test("Fim da atividade · sem aviso na abertura, aviso único após a última oferta e rearmado no mesmo dia", async t => {
+  const { id, task } = await setup();
+  const { sent, owner } = await pushDevices(t, id);
+  const a = await task("Privado1"), b = await task("Privado2");
+  await agentOverview(id);
+  await a.act(a.run);
+  await b.act(b.run);
+  await processAgentQueue();
+  const { checkIdleAgents, listAgentAlerts, readAgentAlerts } = notices();
+  assert.deepEqual(await listAgentAlerts(id), { unread: 0, items: [] });
+  assert.equal((await a.detail()).status, "review");
+  await prisma.agentJob.update({ where:{cardId:b.cardId}, data:{status:"generating"} });
+  await checkIdleAgents(later());
+  assert.equal((await listAgentAlerts(id)).unread,0);
+  await prisma.agentJob.update({ where:{cardId:b.cardId}, data:{status:"error"} });
+  await Promise.all([checkIdleAgents(later()), checkIdleAgents(later())]);
+  await checkIdleAgents(later());
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].endpoint, owner);
+  assert.equal(sent[0].url, "/agentes");
+  assert.doesNotMatch(JSON.stringify(sent), /Privado|tudo concluído/i);
+  const first = await listAgentAlerts(id);
+  assert.equal(first.unread,1);
+  assert.equal(first.items.length,1);
+  assert.equal(first.items[0].read,false);
+  const other = await user();
+  await assert.rejects(readAgentAlerts(other, { id:first.items[0].id }), {status:404});
+  assert.deepEqual(await listAgentAlerts(other),{unread:0,items:[]});
+  const c = await task();
+  await c.act(c.run);
+  await processAgentQueue();
+  await checkIdleAgents(later(20_000));
+  assert.equal(sent.length,2);
+  assert.notEqual(sent[0].tag,sent[1].tag);
+  await readAgentAlerts(id,{throughId:first.items[0].id});
+  const second=await listAgentAlerts(id);
+  assert.equal(second.unread,1);
+  assert.equal(second.items[1].read,true);
+  await readAgentAlerts(id,{id:second.items[0].id});
+  assert.equal((await listAgentAlerts(id)).unread,0);
+});
+
+test("Fim da atividade · perfis locais simultâneos, fechamento da aba e sininho independente do push", async t => {
+  const { id } = await setup();
+  const { sent } = await pushDevices(t,id,false);
+  const { beginAgentRequest, endAgentRequest, checkIdleAgents, listAgentAlerts } = notices();
+  const a = await beginAgentRequest(id), b = await beginAgentRequest(id);
+  await endAgentRequest(id,a);
+  await endAgentRequest(await user(),b);
+  await checkIdleAgents(later());
+  assert.equal((await listAgentAlerts(id)).unread,0);
+  await checkIdleAgents(later(120_000));
+  await endAgentRequest(id,b);
+  await checkIdleAgents(later(150_000));
+  assert.equal((await listAgentAlerts(id)).unread,1);
+  assert.equal(sent.length,0);
+});
+
+test("Fim da atividade · Google Ads aguarda a fila e a consulta externa e nunca repete ao atualizar o cartão", async t => {
+  mockAdsNetwork(t);
+  const { id } = await setup();
+  const { sent } = await pushDevices(t,id);
+  const ad = await adsTask(id,{profileNo:"114"});
+  await ad.send("account",{profileNo:"114",detectedId:"1234567890"});
+  const { checkIdleAgents, listAgentAlerts } = notices();
+  const change = data => prisma.agentJob.update({where:{cardId:ad.id},data});
+  for (const status of ["adsBusy","adsQueued"]) {
+    await change({status});
+    await checkIdleAgents(later());
+    assert.equal(sent.length,0);
+  }
+  const order = (await getAds(id,ad.id)).order;
+  await change({status:"ads",options:JSON.stringify({...order,poll:"publish"})});
+  await checkIdleAgents(later());
+  assert.equal(sent.length,0);
+  await change({options:JSON.stringify(order)});
+  await checkIdleAgents(later());
+  await getAds(id,ad.id);
+  await checkIdleAgents(later());
+  assert.equal(sent.length,1);
+  assert.equal((await listAgentAlerts(id)).unread,1);
+});
+
+test("Fim da atividade · erro de push preserva o sininho e inatividade inicial não gera avisos",async t=>{
+  const {id}=await setup();
+  const { checkIdleAgents, listAgentAlerts, beginAgentRequest, endAgentRequest }=notices();
+  await pushDevices(t,id);
+  const failed=t.mock.method(lib("notifications"),"sendToUser",async()=>{throw Error("simulado")});
+  await checkIdleAgents(later());
+  assert.equal((await listAgentAlerts(id)).unread,0);
+  const lease=await beginAgentRequest(id);
+  await endAgentRequest(id,lease);
+  await checkIdleAgents(later());
+  assert.equal(failed.mock.callCount(),1);
+  assert.equal((await listAgentAlerts(id)).unread,1);
+});

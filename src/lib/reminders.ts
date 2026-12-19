@@ -1,6 +1,6 @@
 import { prisma } from "./db";
 import { ApiError } from "./errors";
-import { boardAccess } from "./repo";
+import { boardAccess, boardLinkFields, isPersonalTaskBoard } from "./repo";
 import type { OpenCardBrief, ReminderDTO } from "./types";
 
 const REPEATS = ["none", "daily", "weekly"] as const;
@@ -14,11 +14,11 @@ type ReminderRow = {
   repeat: string;
   active: boolean;
   lastSentAt: Date | null;
-  card?: { id: string; title: string; completedAt: Date | null; list: { boardId: string } } | null;
+  card?: { id: string; title: string; completedAt: Date | null; list: { boardId: string; board: Parameters<typeof isPersonalTaskBoard>[1] } } | null;
 };
-const withCard = (userId: string) => ({ card: { where: { list: { board: boardAccess(userId) } }, select: { id: true, title: true, completedAt: true, list: { select: { boardId: true } } } } } as const);
+const withCard = (userId: string) => ({ card: { where: { list: { board: boardAccess(userId) } }, select: { id: true, title: true, completedAt: true, list: { select: { boardId: true, board: { select: boardLinkFields } } } } } } as const);
 
-function serialize(r: ReminderRow): ReminderDTO {
+function serialize(userId: string, r: ReminderRow): ReminderDTO {
   return {
     id: r.id,
     title: r.title,
@@ -27,7 +27,7 @@ function serialize(r: ReminderRow): ReminderDTO {
     repeat: (REPEATS.includes(r.repeat as Repeat) ? r.repeat : "none") as Repeat,
     active: r.active,
     lastSentAt: r.lastSentAt ? r.lastSentAt.toISOString() : null,
-    card: r.card ? { id: r.card.id, title: r.card.title, boardId: r.card.list.boardId, done: Boolean(r.card.completedAt) } : null,
+    card: r.card ? { id: r.card.id, title: r.card.title, boardId: r.card.list.boardId, personalTaskBoard: isPersonalTaskBoard(userId, r.card.list.board), done: Boolean(r.card.completedAt) } : null,
   };
 }
 
@@ -57,7 +57,7 @@ export async function listReminders(userId: string, cardId?: string): Promise<Re
     take: 200,
     include: withCard(userId),
   });
-  return rows.map(serialize);
+  return rows.map(r => serialize(userId, r));
 }
 
 /** Tarefas abertas do usuário, para associar a um lembrete. */
@@ -78,7 +78,7 @@ export async function createReminder(userId: string, input: Record<string, unkno
   }
   const cardId = await ownedCardId(userId, input.cardId);
   const row = await prisma.reminder.create({ data: { userId, ...data, cardId }, include: withCard(userId) });
-  return serialize(row);
+  return serialize(userId, row);
 }
 
 export async function updateReminder(userId: string, id: string, input: Record<string, unknown>): Promise<ReminderDTO> {
@@ -99,7 +99,7 @@ export async function updateReminder(userId: string, id: string, input: Record<s
   if (typeof input.active === "boolean") data.active = input.active;
   const cardId = input.cardId === undefined ? undefined : await ownedCardId(userId, input.cardId);
   const row = await prisma.reminder.update({ where: { id }, data: { ...data, ...(cardId !== undefined ? { cardId } : {}) }, include: withCard(userId) });
-  return serialize(row);
+  return serialize(userId, row);
 }
 
 export async function deleteReminder(userId: string, id: string) {

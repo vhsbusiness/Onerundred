@@ -86,9 +86,15 @@ Páginas, DNS e geração de vídeo usam o servidor. O acesso ao Google Ads, a c
 
 ### Atividade dos agentes e notificações
 
-A órbita fica em repouso nas pausas para ação humana, filas, erros e etapas concluídas. Enquanto houver execução, só os agentes trabalhando recebem o pulso da IA. Clique no agente para ver o estado e a etapa de cada tarefa. Com a página visível, a consulta ocorre a cada 2,5 segundos. A conferência local de perfil e a análise de cores aparecem na aba de origem enquanto o pedido estiver em andamento. Com a opção de reduzir movimento ligada no dispositivo, o sinal de atividade fica fixo.
+A órbita fica em repouso nas pausas para ação humana, filas, erros e etapas concluídas. Enquanto houver execução, só os agentes trabalhando recebem o pulso da IA. Em **Aguardando serviço**, a órbita continua girando e a ligação fica acesa entre consultas automáticas, inclusive durante a confirmação do DNS e do certificado no Easefy. Clique no agente para ver o estado e a etapa de cada tarefa. Com a página visível, a consulta ocorre a cada 2,5 segundos. A conferência local de perfil e a análise de cores aparecem na aba de origem enquanto o pedido estiver em andamento. Com a opção de reduzir movimento ligada no dispositivo, o sinal de atividade fica fixo.
 
 Ao criar uma etapa pessoal de oferta ou uma tarefa para abrir o canal do YouTube, o agente avisa os dispositivos inscritos do dono da tarefa com notificações ativadas em **Perfil → Notificações**. O aviso abre o cartão e omite a conta e a descrição da tarefa. Consultar o cartão não dispara outro aviso.
+
+Quando o último agente para, o sininho do administrador registra **Todos os agentes pararam** e os aparelhos inscritos recebem o mesmo aviso se as notificações gerais estiverem ativas. O aviso leva a **Agentes** e indica que a execução parou, inclusive quando é necessário conferir um erro ou concluir uma etapa pessoal. O sininho mostra os 20 avisos mais recentes e permite marcar a leitura individual ou em lote.
+
+O servidor verifica a atividade a cada 10 segundos. As etapas automáticas em sequência, a fila e a espera por uma publicação ou vídeo externo contam como parte da mesma execução. As conferências locais no AdsPower e a análise de cores usam registros temporários independentes, que expiram após 90 segundos se forem interrompidas. Abrir o aplicativo, trocar de aba ou ficar parado não gera outro aviso.
+
+Os atalhos diretos para quadros pessoais de tarefas abrem em nova guia, preservando o cartão vinculado. Quadros compartilhados, o mapa mental e o popup **Abrir quadro** dos agentes mantêm a navegação anterior.
 
 ### Falhas de vídeo
 

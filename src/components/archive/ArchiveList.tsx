@@ -3,6 +3,7 @@
 import { askConfirm } from "@/components/ui/ConfirmProvider";
 import { PanelsTopLeft, RotateCcw, Search, Trash2 } from "lucide-react";
 import Link from "next/link";
+import { taskBoardLink } from "@/lib/task-board-link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { http, priorityUi } from "@/lib/client";
 import { dayKey, formatDayLong, formatDuration } from "@/lib/time";
@@ -128,7 +129,7 @@ export function ArchiveList() {
             <div className="flex items-center gap-2 border-b border-line pb-3">
               <PanelsTopLeft size={17} aria-hidden className="shrink-0 text-ink-2" />
               <h2 id={`archive-${board.id}`} className="min-w-0 break-words font-semibold">
-                <Link href={`/quadros/${board.id}`} className="hover:underline">{board.name}</Link>
+                <Link {...taskBoardLink(board.id, board.personalTaskBoard)} className="hover:underline">{board.name}</Link>
               </h2>
               <span className="pill shrink-0">{count} {count === 1 ? "tarefa" : "tarefas"}</span>
             </div>
@@ -153,7 +154,7 @@ export function ArchiveList() {
                           </div>
                           <div className="text-[11px] text-ink-3">
                             {c.boardId !== board.id && (
-                              <><Link href={`/quadros/${c.boardId}`} className="hover:underline">{c.boardName}</Link> · </>
+                              <><Link {...taskBoardLink(c.boardId, c.personalTaskBoard)} className="hover:underline">{c.boardName}</Link> · </>
                             )}
                             {c.listName}
                             {c.spentMs > 0 ? ` · ${formatDuration(c.spentMs)}` : ""}

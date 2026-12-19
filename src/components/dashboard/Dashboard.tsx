@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { taskBoardLink } from "@/lib/task-board-link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { formatPercent, http, TONE_PILL, TONE_TEXT, useNow } from "@/lib/client";
 import { scoreTone, type PeriodScore } from "@/lib/metrics";
@@ -201,7 +202,7 @@ export function Dashboard({ initialData, initialAi, initialPerf }: { initialData
         <DayPicker value={data.todayKey} />
         {data.runningTask && (
           <Link
-            href={`/quadros/${data.runningTask.boardId}?card=${data.runningTask.cardId}`}
+            {...taskBoardLink(data.runningTask.boardId, data.runningTask.personalTaskBoard, data.runningTask.cardId)}
             className="pill pill-green"
             title="Tarefa em andamento"
           >

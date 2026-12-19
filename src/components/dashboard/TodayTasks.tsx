@@ -2,6 +2,7 @@
 
 import { Check, Pause, Play, RotateCcw } from "lucide-react";
 import Link from "next/link";
+import { taskBoardLink } from "@/lib/task-board-link";
 import { isOverdue } from "@/lib/metrics";
 import { taskTimerLabel, taskTimerTone } from "@/lib/task-timer-tone";
 import { elapsedSince, http, notifyWorkChanged, priorityUi, useNow } from "@/lib/client";
@@ -78,7 +79,7 @@ export function TodayTasks({
 
             <div className="min-w-0 flex-1">
               <Link
-                href={`/quadros/${c.boardId}?card=${c.id}`}
+                {...taskBoardLink(c.boardId, c.personalTaskBoard, c.id)}
                 className={`block truncate text-sm ${done ? "line-through" : ""}`}
               >
                 {c.title}

@@ -1,3 +1,4 @@
+import { noteAgentWork } from "./agent-idle";
 import { agentOwner } from "./agent-board";
 import {
   easefyConfigured, generateOffer, getOfferMaterial, getOfferProgress, OfferInputError, validMaterial, verifiedReviewUrl,
@@ -64,6 +65,7 @@ export async function syncOffer(userId: string, cardId: string, material?: strin
       data: { status: "generating", message: "Solicitando a geração no Easefy.", options: JSON.stringify(options) },
     });
     if (!claimed.count) throw conflict();
+    await noteAgentWork(userId);
     try {
       await generateOffer(progress, material);
     } catch (error) {
@@ -112,6 +114,7 @@ export async function syncOffer(userId: string, cardId: string, material?: strin
       data: { listId: target.id, completedAt: status === "done" ? new Date() : null, position: (last._max.position ?? -1) + 1 },
     });
   });
+  if (status === "generating" && job.status !== "generating") await noteAgentWork(userId);
 }
 
 let polling = false;

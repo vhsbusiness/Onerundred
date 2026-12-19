@@ -6,6 +6,7 @@ import { BoardIcon } from "@/components/boards/BoardIcon";
 import { Plus } from "lucide-react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
+import { taskBoardLink } from "@/lib/task-board-link";
 import { useCallback, useEffect, useState } from "react";
 import { formatPercent, http } from "@/lib/client";
 import type { BoardSummary, BoardType } from "@/lib/types";
@@ -79,7 +80,7 @@ export function BoardsGrid() {
             <div key={b.id} className="relative">
               <div className="absolute right-3 top-3 z-10"><FavoriteBoardButton boardId={b.id} /></div>
               <Link
-                href={`/quadros/${b.id}`}
+                {...taskBoardLink(b.id, b.personalTaskBoard)}
                 className="card board-tile group flex h-full min-h-40 flex-col p-5 transition hover:border-line-2"
               >
                 <div className="flex items-start justify-between gap-3 pr-8">

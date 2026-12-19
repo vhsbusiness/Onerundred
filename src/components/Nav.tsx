@@ -8,6 +8,7 @@ import { Avatar } from "@/components/profile/ProfilePage";
 import { Modal } from "@/components/ui/Modal";
 import { InviteBell } from "@/components/InviteBell";
 import Link from "next/link";
+import { taskBoardLink } from "@/lib/task-board-link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type ComponentProps } from "react";
 import { formatDayLong, todayKey } from "@/lib/time";
@@ -340,7 +341,7 @@ function Rail({ sections, isActive, me }: NavigationProps & { me: MeDTO | null }
                     </NavLink>
                     {t.href === "/quadros" && favorites.length > 0 && <div className="rail-board-favorites"><div className="rail-board-favorites-clip"><ul className="rail-board-favorites-list" aria-label="Quadros favoritos">
                       {favorites.map((board) => <li key={board.id}>
-                        <Link href={`/quadros/${board.id}`} title={board.name}
+                        <Link {...taskBoardLink(board.id, board.personalTaskBoard)} title={board.name}
                           aria-current={pathname === `/quadros/${board.id}` ? "page" : undefined}
                           className={`v2-rail-item ${pathname === `/quadros/${board.id}` ? "is-active" : ""}`}>
                           <BoardIcon type={board.type} symbol={board.symbol} size={15} />
@@ -369,7 +370,7 @@ function Rail({ sections, isActive, me }: NavigationProps & { me: MeDTO | null }
       <div className="v2-rail-foot flex shrink-0 flex-col items-center gap-2 border-t border-line p-3">
         {me && <UserMenu me={me} placement="up" />}
         <span className="flex items-center gap-1">
-          {me && <InviteBell inRail />}
+          {me && <InviteBell key={me.id} admin={me.role === "admin"} inRail />}
           <button type="button" onClick={toggle} className="btn btn-ghost h-8 w-8 p-0" aria-label="Recolher ou expandir a barra lateral" title="Recolher / expandir">
             <ChevronsLeft size={16} className="v2-when-expanded" />
             <ChevronsRight size={16} className="v2-when-collapsed" />
@@ -429,7 +430,7 @@ export function Nav() {
         <ClockV2 />
         <div className="flex shrink-0 items-center gap-2">
           <WorkIndicator running={running} />
-          <span className="md:hidden">{me && <InviteBell />}</span>
+          <span className="md:hidden">{me && <InviteBell key={me.id} admin={me.role === "admin"} />}</span>
           <span className="md:hidden">{me && <UserMenu me={me} />}</span>
         </div>
       </div>
@@ -467,7 +468,7 @@ export function Nav() {
         <div className="ml-auto flex shrink-0 items-center gap-2 lg:gap-3">
           <WorkIndicator running={running} />
           <Clock />
-          {me && <InviteBell />}
+          {me && <InviteBell key={me.id} admin={me.role === "admin"} />}
           {me && <UserMenu me={me} />}
         </div>
         </div>

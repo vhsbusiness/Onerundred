@@ -2,6 +2,7 @@
 
 import { CalendarClock, CheckCircle2, Clock, Gamepad2, Pencil } from "lucide-react";
 import Link from "next/link";
+import { taskBoardLink } from "@/lib/task-board-link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { WorkSessionEditor } from "./WorkSessionEditor";
@@ -100,7 +101,7 @@ export function DayReview({ data, initialAi, performance }: { data: DayReviewDTO
                   <li key={c.id} className="flex items-center gap-3 rounded-xl border border-line bg-well px-3 py-2 text-sm">
                     <span className={`h-2 w-2 shrink-0 rounded-full ${p.dot}`} title={`Prioridade ${p.label}`} />
                     <div className="min-w-0 flex-1">
-                      <Link href={`/quadros/${c.boardId}?card=${c.id}`} className="block truncate hover:underline">
+                      <Link {...taskBoardLink(c.boardId, c.personalTaskBoard, c.id)} className="block truncate hover:underline">
                         {c.title}
                       </Link>
                       <div className="truncate text-[11px] text-ink-3">
@@ -133,7 +134,7 @@ export function DayReview({ data, initialAi, performance }: { data: DayReviewDTO
                     <li key={c.id} className="flex items-center gap-3 rounded-xl border border-line bg-well px-3 py-2 text-sm">
                       <span className={`h-2 w-2 shrink-0 rounded-full ${p.dot}`} />
                       <div className="min-w-0 flex-1">
-                        <Link href={`/quadros/${c.boardId}?card=${c.id}`} className="block truncate hover:underline">
+                        <Link {...taskBoardLink(c.boardId, c.personalTaskBoard, c.id)} className="block truncate hover:underline">
                           {c.title}
                         </Link>
                         <div className="truncate text-[11px] text-ink-3">

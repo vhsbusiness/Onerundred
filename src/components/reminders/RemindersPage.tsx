@@ -2,6 +2,7 @@
 
 import { Archive, Bell, BellOff, Check, ChevronDown, ChevronUp, Pencil, Plus, Repeat, SquareKanban, Trash2, X } from "lucide-react";
 import Link from "next/link";
+import { taskBoardLink } from "@/lib/task-board-link";
 import { useCallback, useEffect, useState } from "react";
 import { http } from "@/lib/client";
 import { askConfirm } from "@/components/ui/ConfirmProvider";
@@ -27,7 +28,7 @@ function localTime(iso: string) {
 function TaskPill({ card }: { card: ReminderDTO["card"] }) {
   if (!card) return null;
   return (
-    <Link href={`/quadros/${card.boardId}?card=${card.id}`} className={`pill max-w-[200px] ${card.done ? "pill-green" : "pill-blue"}`} title={card.title}>
+    <Link {...taskBoardLink(card.boardId, card.personalTaskBoard, card.id)} className={`pill max-w-[200px] ${card.done ? "pill-green" : "pill-blue"}`} title={card.title}>
       <SquareKanban size={10} /> <span className="truncate">{card.title}</span>
     </Link>
   );

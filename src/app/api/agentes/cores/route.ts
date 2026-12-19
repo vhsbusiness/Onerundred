@@ -1,3 +1,4 @@
+import { beginAgentRequest, endAgentRequest } from "@/lib/agent-idle";
 import { ApiError, json, readBody, withAdmin } from "@/lib/api";
 import { agentOwner } from "@/lib/agent-board";
 import { recommendColors } from "@/lib/agent-colors";
@@ -21,9 +22,12 @@ export const POST = withAdmin(async (user, req: Request) => {
   const products = card.images.filter((image) => image.id !== gift);
   if (!products.length || products.length === card.images.length)
     throw new ApiError(400, "Anexe as fotos do produto e marque o brinde.");
+  const activity = await beginAgentRequest(user.id).catch(() => null);
   try {
     return json(await recommendColors(products));
   } catch {
     throw new ApiError(422, "Não consegui analisar as cores. Confira as fotos do produto ou escolha a ordem manualmente.");
+  } finally {
+    if (activity) await endAgentRequest(user.id, activity).catch(() => undefined);
   }
 });

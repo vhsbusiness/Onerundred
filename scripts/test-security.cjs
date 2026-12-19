@@ -79,6 +79,29 @@ test('private board/card/list/image/favorites APIs in backend reject another use
  assert.equal((await repo.getCard(card.id,b.id)).title,'B private card');
  assert(!(await repo.listBoards(a.id)).some(x=>x.id===board.id));
 });
+test('atalhos abrem somente um quadro pessoal de tarefas em nova guia e mantêm o cartão', async () => {
+ const task = await repo.createBoard(a.id, 'Minhas tarefas');
+ const map = await repo.createBoard(a.id, 'Mapa', 'mindmap');
+ const org = await repo.createBoard(a.id, 'Organização', 'organization');
+ const favorites = await repo.setFavoriteBoards(a.id, [task.id, map.id, org.id]);
+ assert.deepEqual(favorites.map(b => b.personalTaskBoard), [true, false, false]);
+ const { taskBoardLink } = load(path.join(root,'src/lib/task-board-link.ts'));
+ assert.deepEqual(taskBoardLink(task.id, task.personalTaskBoard, 'card-1'), {
+   href: '/quadros/'+task.id+'?card=card-1', target: '_blank', rel: 'noopener noreferrer',
+ });
+ assert.deepEqual(taskBoardLink(org.id, org.personalTaskBoard), {href:'/quadros/'+org.id});
+ assert.deepEqual(taskBoardLink(map.id, map.personalTaskBoard), {href:'/quadros/'+map.id});
+ await sharing.inviteToBoard(a.id, task.id, admin.username);
+ const find = async userId => (await repo.listBoards(userId)).find(b => b.id === task.id);
+ assert.equal((await find(a.id)).personalTaskBoard, false);
+ const invite = (await sharing.listMyInvites(admin.id)).find(i => i.boardId === task.id);
+ await sharing.respondInvite(admin.id, invite.id, true);
+ assert.equal((await find(a.id)).personalTaskBoard, false);
+ assert.equal((await find(admin.id)).personalTaskBoard, false);
+ await sharing.removeMember(a.id,task.id,admin.id);
+ assert.equal((await find(a.id)).personalTaskBoard, true);
+ await repo.setFavoriteBoards(a.id, []);
+});
 test('checklist, image deletion, moves, list bulk actions and undo cannot cross board boundaries',async()=>{
  const own=await repo.createBoard(a.id,'A board'),d=await repo.getBoard(own.id,a.id),ownList=d.lists[0];
  const ownCard=await repo.createCard(a.id,{listId:ownList.id,title:'A card'});

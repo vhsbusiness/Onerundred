@@ -8,7 +8,19 @@ import { trackRequest } from "./agent-requests";
 import { http } from "@/lib/client";
 
 export function openProfile(profileNo: string, expected: string, scripts = false, signal?: AbortSignal) {
-  return trackRequest({ agent: "ads" }, () => checkProfile(profileNo, expected, scripts, signal));
+  return trackRequest({ agent: "ads" }, async () => {
+    // A verificação no Mac não depende do serviço de avisos. Só enviamos
+    // o identificador temporário criado pelo servidor, sem dados do perfil.
+    const path = "/api/agentes/atividade";
+    const activity = http.post<{ id: string }>(path, { action: "start" }).catch(() => null);
+    try {
+      return await checkProfile(profileNo, expected, scripts, signal);
+    } finally {
+      void activity.then(lease => {
+        if (lease) return http.post(path, { action: "end", id: lease.id });
+      }).catch(() => undefined);
+    }
+  });
 }
 
 async function checkProfile(profileNo: string, expected: string, scripts: boolean, signal?: AbortSignal) {
