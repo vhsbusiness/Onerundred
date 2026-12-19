@@ -56,7 +56,12 @@ export function activityFor(id: string, status: AgentStatus, options: string) {
   };
 }
 
-const priority = { working: 0, issue: 1, waiting: 2, queued: 3, external: 4, draft: 5, ready: 6, done: 7, offline: 8 };
+// Entre consultas automáticas o serviço continua trabalhando, mesmo sem uma chamada em curso.
+export function isAgentActive({ activity }: Task) {
+  return activity.state === "working" || activity.state === "external";
+}
+
+const priority = { working: 0, external: 1, issue: 2, waiting: 3, queued: 4, draft: 5, ready: 6, done: 7, offline: 8 };
 
 export function agentPanels(tasks: Task[], requests: readonly AgentRequest[], offline: boolean) {
   const colors: Task[] = [];
@@ -80,7 +85,7 @@ export function agentPanels(tasks: Task[], requests: readonly AgentRequest[], of
   }
   function workingNow(list: Task[]) {
     list.sort((a, b) => priority[a.activity.state] - priority[b.activity.state]);
-    return !offline && list[0]?.activity.state === "working";
+    return !offline && list.some(isAgentActive);
   }
   const working = {
     offers: workingNow(offers),

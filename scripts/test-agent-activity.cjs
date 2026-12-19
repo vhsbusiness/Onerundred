@@ -9,6 +9,7 @@ const { renderToStaticMarkup } = require("react-dom/server");
 const ts = require("typescript");
 const hook = registerHooks({
   resolve(name, context, next) {
+    if (name === "@/lib/agent-activity") return next(require.resolve("../src/lib/agent-activity.ts"), context);
     return next(["./ads-types", "./agent-types"].includes(name) ? name + ".ts" : name, context);
   },
   load(url, context, next) {
@@ -48,11 +49,26 @@ test("canal, vídeo e falha do MP4 distinguem duas ordens pendentes sem expor da
   assert.match(ready.activity.stage,/YouTube/);
 });
 
-test("somente execução real acende a órbita, inclusive com agentes simultâneos", () => {
+test("a órbita continua girando enquanto o Google Ads confere o DNS, até a próxima ação humana", () => {
+  const order = { ...channel, automatic: true, complete: channel.complete.slice(0,-1) };
+  const poll = task("ads-poll", "ads", { ...order, poll: "publish" });
+  const waiting = task("ads-channel", "ads", channel);
+  const issue = task("ads-issue", "ads", { ...clip, videoFailure: "uncertain" });
+  const tasks = [waiting, issue, poll];
+  const panels = agentPanels(tasks, [], false);
+  assert.deepEqual(panels.working, { ...idle, ads: true });
+  assert.equal(panels.ads[0].id, poll.id);
+  assert.match(render(AgentSummary, { tasks: panels.ads }), /Trabalhando.*5 de 10.*Domínio e publicação/);
+  assert.match(render(TaskProgress, { task: poll }), /5 de 10.*Domínio e publicação.*Aguardando serviço/);
+  assert.deepEqual(agentPanels(tasks, [], true).working, idle);
+  assert.deepEqual(agentPanels([waiting, issue], [], false).working, idle);
+  assert.deepEqual(agentPanels([task("ads-timeout", "ads", order)], [], false).working, idle);
+});
+
+test("a órbita distingue execução simultânea de filas e pausas", () => {
   const tasks = [
     ...["draft","queued","waiting","review","attention","done","uncertain","error"].map(s=>task(s,s)),
     task("ads-queue","adsQueued",clip),task("ads-b","ads",channel),
-    task("ads-poll","ads",{ ...channel, complete:channel.complete.slice(0,-1), poll:"publish" }),
   ];
   assert.deepEqual(agentPanels(tasks,[],false).working,idle);
   const busy = task("ads-clip","adsBusy",{...clip,uploadPending:true});

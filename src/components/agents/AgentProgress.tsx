@@ -1,4 +1,5 @@
 import { Activity, Check, CircleAlert, Clock, UserRound } from "lucide-react";
+import { isAgentActive } from "@/lib/agent-activity";
 import type { AgentOverview } from "@/lib/agent-types";
 
 type Task = AgentOverview["tasks"][number];
@@ -6,7 +7,7 @@ const stateInfo = {
   working: { label: "Trabalhando", tone: "pill-blue", icon: Activity },
   queued: { label: "Na fila", tone: "", icon: Clock },
   waiting: { label: "Sua vez", tone: "pill-orange", icon: UserRound },
-  external: { label: "Aguardando serviço", tone: "", icon: Clock },
+  external: { label: "Aguardando serviço", tone: "pill-blue", icon: Clock },
   issue: { label: "Revisar", tone: "pill-red", icon: CircleAlert },
   draft: { label: "Rascunho", tone: "", icon: Clock },
   ready: { label: "Pronto", tone: "pill-green", icon: Check },
@@ -15,7 +16,7 @@ const stateInfo = {
 };
 
 export function AgentSummary({ tasks, offline }: { tasks: Task[]; offline?: boolean }) {
-  const active = tasks.filter(t => t.activity.state === "working");
+  const active = tasks.filter(isAgentActive);
   const open = tasks.filter(t => !["done", "ready"].includes(t.activity.state)).length;
   const detail = active.length
     ? active.length > 1 ? active.length + " tarefas em andamento" : active[0].activity.stage
