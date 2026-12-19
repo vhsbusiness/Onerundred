@@ -1,3 +1,4 @@
+import { campaignCopy } from "./ads-copy";
 import { agentBoardId, agentOwner } from "./agent-board";
 import {
   adsCard,
@@ -121,6 +122,9 @@ export async function getAds(userId: string, id: string): Promise<AdsView> {
   if (!job) throw unavailable();
   const order = JSON.parse(job.options);
   if (order.cancelled) throw unavailable();
+  // As ordens abertas antes da atualização também recebem a prévia. Preserve
+  // os textos efetivamente enviados nas finalizadas, sem recriar o histórico.
+  if (!order.campaign) order.campaignCopy = campaignCopy(order);
   return {
     order,
     status: job.status,
@@ -387,6 +391,7 @@ async function perform(userId: string, o: AdsOrder, step: AdsStep, body: Input, 
       o.campaign = await createPausedCampaign({
         customerId: o.customerId,
         product: o.product,
+        modelId: o.modelId,
         country: o.country,
         url: o.page.link,
         videoId: o.videoId,
@@ -609,6 +614,7 @@ export async function advanceAds(
       const description = field(body.description, "descrição", 90);
       const videoTitle = field(body.videoTitle, "título do vídeo", 100);
       Object.assign(o, { title, description, videoTitle });
+      o.campaignCopy = campaignCopy(o);
       message = "Textos atualizados. Próxima etapa · " + adsSteps[step];
     } else {
       const wait = await perform(userId, o, step, body, upload);

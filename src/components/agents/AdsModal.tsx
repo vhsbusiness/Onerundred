@@ -96,12 +96,42 @@ function Model({ config, selected }: { config: AdsConfig; selected?: string }) {
     </label>
   );
 }
+function CampaignCopy({ order }: { order: AdsView["order"] }) {
+  const copy = order.campaignCopy;
+  if (!copy) return null;
+  const groups = [
+    { label: "Títulos", texts: copy.headlines },
+    { label: "Títulos longos", texts: copy.longHeadlines },
+    { label: "Descrições", texts: copy.descriptions },
+  ];
+  const count = groups.reduce((sum, group) => sum + group.texts.length, 0);
+  return (
+    <details className="ads-copy">
+      <summary>{count} textos do anúncio no Google Ads</summary>
+      <p>
+        Empresa · <strong>{copy.business}</strong> · País · <strong>{order.country}</strong>
+      </p>
+      <p className="mt-1 text-ink-2">Demand Gen · Vídeo no YouTube · Maximizar conversões</p>
+      {groups.map(({ label, texts }) => (
+        <section key={label} className="mt-4">
+          <h4 className="font-semibold">{label}</h4>
+          <ol className="mt-1 list-decimal space-y-1 pl-5 marker:text-ink-2">
+            {texts.map((text) => (
+              <li key={text} dir="auto">{text}</li>
+            ))}
+          </ol>
+        </section>
+      ))}
+    </details>
+  );
+}
+
 function AutomaticNotice() {
   return (
     <p className="text-xs leading-relaxed text-ink-2">
       Ao iniciar, o agente cria e publica a página, configura o DNS e gera um vídeo após a tarefa do canal. A foto usa
-      saldo do Easefy (mínimo de US$ 1 disponível). O MP4 custa cerca de US$ 0,70 no Google Cloud. A campanha será
-      criada pausada.
+      saldo do Easefy (mínimo de US$ 1 disponível). O MP4 custa cerca de US$ 0,70 no Google Cloud. O agente prepara
+      os scripts. Você os autoriza e executa no Google Ads para configurar as conversões e criar a campanha pausada.
     </p>
   );
 }
@@ -566,7 +596,8 @@ export function AdsModal({ initialId, campaigns = [], offline, onClose, onChange
                           </div>
                           <strong className="text-base">{o.title}</strong>
                           <p>{o.description}</p>
-                          <p className="text-ink-2">YouTube · {o.videoTitle}</p>
+                          <p className="text-ink-2">Título no YouTube · {o.videoTitle}</p>
+                          <CampaignCopy order={o} />
                         </section>
                         <div className="flex flex-wrap gap-3">
                           {o.page && <Out url={o.page.editor}>Revisar página</Out>}
@@ -738,7 +769,8 @@ export function AdsModal({ initialId, campaigns = [], offline, onClose, onChange
                             )}
                             {o.automatic && (
                               <p className="text-xs text-ink-2">
-                                Ao marcar os três itens, o agente prepara o script da campanha pausada.
+                                Ao marcar os três itens, o agente prepara o script. Execute-o no Google Ads para criar a
+                                campanha pausada.
                               </p>
                             )}
                           </div>

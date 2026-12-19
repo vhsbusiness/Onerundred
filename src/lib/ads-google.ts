@@ -1,6 +1,6 @@
 // Google Ads REST v26. O servidor valida cada lote antes de enviá-lo sem falhas parciais.
 import "server-only";
-import { createHash } from "node:crypto";
+import { videoCampaign } from "./ads-copy";
 import sharp from "sharp";
 import { ApiError } from "./errors";
 
@@ -8,6 +8,7 @@ type Fields = Record<string, unknown>;
 type CampaignInput = {
   customerId: string;
   product: string;
+  modelId?: string;
   country: string;
   url: string;
   videoId: string;
@@ -376,7 +377,6 @@ async function locationFor(client: Client, country: string) {
   return geo.resourceName;
 }
 
-const digest = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 20);
 function campaignLink(id: string) {
   return { id, url: "https://ads.google.com/aw/campaigns?campaignId=" + id };
 }
@@ -389,13 +389,8 @@ export async function createPausedCampaign(data: CampaignInput): Promise<{ id: s
 async function createPaused(data: CampaignInput) {
   const logo = await readLogo(data.logoUrl, "customers/" + customerNumber(data.customerId));
   const client = await connect(data.customerId);
-  const { country, product, title, description, business, videoId, url } = data;
-  // O marcador não contém texto do usuário. Uma edição da mesma ordem exige conciliação.
-  const marker = "Onerundred-" + digest(data.orderId) + "-";
-  const signature = digest(
-    JSON.stringify([country, product, title, description, business, videoId, url, data.logoUrl, amount]),
-  );
-  const name = marker + signature + " " + country + " " + Array.from(product).slice(0, 40).join("").trim();
+  const { videoId, url } = data;
+  const { marker, name, country, creative } = videoCampaign(data);
   const matches = await client.search(
     "SELECT campaign.id, campaign.status, campaign.name, campaign.advertising_channel_type " +
       "FROM campaign WHERE campaign.name LIKE '" +
@@ -487,10 +482,7 @@ async function createPaused(data: CampaignInput) {
             name: marker + "video",
             finalUrls: [url],
             demandGenVideoResponsiveAd: {
-              businessName: { text: business },
-              headlines: [{ text: title }],
-              longHeadlines: [{ text: title }],
-              descriptions: [{ text: description }],
+              ...creative,
               videos: [{ asset: video }],
               logoImages: [{ asset: logoAsset }],
             },

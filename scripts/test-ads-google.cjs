@@ -5,10 +5,14 @@ const sharp = require("sharp");
 const hook = require("node:module").registerHooks({
   resolve(name, context, next) {
     if (name === "server-only") return { url: "data:text/javascript,export%20{};", shortCircuit: true };
-    return next(name === "./errors" ? "./errors.ts" : name, context);
+    return next(name === "./errors" || name.startsWith("./ads-copy") ? name + ".ts" : name, context);
   },
 });
 const { googleConfigured, checkGoogleAccount, ensureGoogleGoals, createPausedCampaign } = require("../src/lib/ads-google.ts");
+const { campaignCopy, videoCampaign } = require("../src/lib/ads-copy.ts");
+const { homeCopy } = require("../src/lib/ads-copy-home.ts");
+const { practiceCopy } = require("../src/lib/ads-copy-practice.ts");
+const { observationCopy } = require("../src/lib/ads-copy-observation.ts");
 hook.deregister();
 
 const customerId = "1234567890";
@@ -177,7 +181,7 @@ test("cria uma campanha pausada em lote atômico, apenas no YouTube, com meta e 
   assert.ok(assets.some(a => a.youtubeVideoAsset?.youtubeVideoId === data.videoId));
   const ad = create("adGroupAdOperation").ad;
   assert.deepEqual(ad.finalUrls, [data.url]);
-  assert.equal(ad.demandGenVideoResponsiveAd.businessName.text, data.business);
+  assert.equal(ad.demandGenVideoResponsiveAd.businessName.text, "Example");
 });
 
 test("permite recurso de logo existente, confere mínimo BRL e não repete gravação ambígua", async () => {
@@ -217,4 +221,59 @@ test("não cria campanhas com ações de conversão incertas nem altera campanha
   campaigns[0].status = "ENABLED";
   await assert.rejects(createPausedCampaign(input));
   assert.equal(writes().length, 1);
+});
+
+const assertCopy = ad => {
+  const values = [];
+  for (const [key,limit] of [["headlines",40],["longHeadlines",90],["descriptions",90]]) {
+    assert.equal(ad[key].length,5,key);
+    for (const {text} of ad[key]) {
+      assert.ok(text.trim().length && text.length <= limit && !text.includes("…"),text);
+      values.push(text.toLowerCase());
+    }
+  }
+  assert.equal(new Set(values).size,15);
+};
+
+test("Google Ads · o fluxo REST também envia 15 textos distintos para vídeo e prioriza conversões",async()=>{
+  await createPausedCampaign({...input, url:"https://shop.veldraston.shop/store",modelId:"fotografia-noturna",title:"Let the light define the scene"});
+  const ops=writes()[0].body.mutateOperations;
+  const ad=ops.find(op=>op.adGroupAdOperation).adGroupAdOperation.create.ad.demandGenVideoResponsiveAd;
+  assert.equal(ad.businessName.text,"Veldraston");
+  assertCopy(ad);
+  assert.deepEqual(ops.find(op=>op.campaignOperation).campaignOperation.create.maximizeConversions,{});
+});
+
+test("Google Ads · 40 páginas do Easefy têm 15 textos próprios, distintos e dentro dos limites", () => {
+  const models = ["polos","ceramica","jardim","cafe","trilha","mesa","luz","papel","linho","discos","cha","oficina","mar","flores","pao","camera","cadeira","movimento","leitura","viagem","escritorio","bicicleta","temperos","massas","frutas","bordado","aquarela","costura","varanda","arquitetura","relogio","terrario","piquenique","mapas","organizacao","chuva","desenho","fotografia-noturna","cestos","caminhada-urbana"];
+  const catalog = { ...homeCopy, ...practiceCopy, ...observationCopy };
+  assert.deepEqual(Object.keys(catalog).sort(), models.sort());
+  for (const [modelId, lines] of Object.entries(catalog)) {
+    assert.equal(lines.length, 15, modelId);
+    const copy = campaignCopy({ domain: "learn.exemplo.com.br", title: lines[0], description: "Texto cortado…", modelId });
+    assert.equal(copy.business, "Exemplo");
+    assert.deepEqual([...copy.headlines, ...copy.longHeadlines, ...copy.descriptions], lines, modelId);
+    assert.ok(copy.headlines.some(h => h.length <= 30));
+    assert.ok(copy.longHeadlines.every(h => h.length > 40));
+    const plan = videoCampaign({ ...input, modelId, title: lines[0], description: "Texto cortado…" });
+    assertCopy(plan.creative);
+  }
+});
+
+test("Google Ads · modelos novos usam textos da página, respeitam edição e preservam o país da ordem", () => {
+  const source = { ...input, modelId: "novo-tema", domain: "learn.meu-site.com.br", title: "A new guide", description: "A guide to photography." };
+  const preview = campaignCopy(source);
+  assert.equal(preview.headlines[0],source.title);
+  assert.equal(preview.descriptions[0],source.description);
+  assert.equal(preview.business, "Meu-Site");
+  const data = { ...source, country: "UK", url: "https://" + source.domain + "/store" };
+  const plan = videoCampaign(data);
+  assert.equal(data.country, "UK");
+  assert.equal(plan.country, "GB");
+  assert.deepEqual(plan.creative.headlines.map(h => h.text),preview.headlines);
+  assertCopy(plan.creative);
+  assertCopy(videoCampaign({ ...data, modelId: "__proto__", title: "a".repeat(39)+"…", description:"Incomplete…" }).creative);
+  const edited = videoCampaign({ ...data, title:"Updated guide" });
+  assert.notEqual(edited.name,plan.name);
+  assert.equal(edited.marker,plan.marker);
 });

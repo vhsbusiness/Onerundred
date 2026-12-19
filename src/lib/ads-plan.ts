@@ -1,6 +1,6 @@
 import { randomUUID, randomInt } from "node:crypto";
 import { ApiError } from "./errors";
-import { domainToUnicode } from "node:url";
+import { businessFromDomain } from "./ads-copy";
 import { shortText } from "./organizer-input";
 import { validDomain, type EaseModel } from "./ads-page";
 import { type AdsOrder, type AdsStep, adsSteps } from "./ads-types";
@@ -83,8 +83,7 @@ export function makePlan(body: Input, id = "ads-" + randomUUID(), model?: EaseMo
   if (!/^[A-Z]{2}$/.test(country) || !new Intl.DisplayNames(["pt"], { type: "region", fallback: "none" }).of(country))
     throw new ApiError(400, "Informe um país válido com duas letras.");
   if (!validDomain(domain)) throw new ApiError(400, "Informe um subdomínio completo, como guia.minhaloja.com.br.");
-  const pageName = domainToUnicode(domain.split(".")[1]).replace(/(^|-)(\p{L})/gu, (part) => part.toUpperCase());
-  const business = field(model ? pageName.slice(0, 25) : body.business, "nome da página", 25);
+  const business = field(model ? businessFromDomain(domain) : body.business, "nome da página", 25);
   const [intro, details] = languages[country] ?? ["Discover", "Explore the details of"];
   const cut = (value: string, n: number) =>
     value.length <= n
