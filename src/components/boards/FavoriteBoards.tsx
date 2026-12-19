@@ -3,6 +3,7 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { usePathname } from "next/navigation";
 import { Star } from "lucide-react";
+import { FAVORITE_BOARDS_LIMIT_MESSAGE, MAX_FAVORITE_BOARDS } from "@/lib/favorite-boards";
 import { http } from "@/lib/client";
 import { notify } from "@/components/ui/ConfirmProvider";
 import type { BoardType } from "@/lib/types";
@@ -33,8 +34,8 @@ export function FavoriteBoardsProvider({ children }: { children: ReactNode }) {
   async function toggle(id: string) {
     if (!ready || saving.current) return;
     const selected = boards.some((board) => board.id === id);
-    if (!selected && boards.length >= 3) {
-      notify("Você pode favoritar até três quadros. Remova um favorito para adicionar outro.");
+    if (!selected && boards.length >= MAX_FAVORITE_BOARDS) {
+      notify(FAVORITE_BOARDS_LIMIT_MESSAGE);
       return;
     }
     saving.current = true;

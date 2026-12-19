@@ -1,5 +1,6 @@
 import { personalKeyRequest } from "./board-scope";
 import { ensureAgentBoard, fixedAgentBoard } from "./agent-board";
+import { FAVORITE_BOARDS_LIMIT_MESSAGE, MAX_FAVORITE_BOARDS } from "./favorite-boards";
 import { MAX_CHECKLIST_ITEMS, MAX_CHECKLIST_TEXT, type NewChecklistItem } from "./checklist-input";
 import { mindFoldKey, readMindFolds } from "./mind-fold-state";
 import { MIND_TITLE_MAX_LENGTH } from "./mind-title";
@@ -503,7 +504,7 @@ export async function listFavoriteBoards(userId: string) {
   let ids: string[] = [];
   try {
     const value: unknown = JSON.parse(row?.value ?? "[]");
-    if (Array.isArray(value)) ids = [...new Set(value.filter((id): id is string => typeof id === "string"))].slice(0, 3);
+    if (Array.isArray(value)) ids = [...new Set(value.filter((id): id is string => typeof id === "string"))].slice(0, MAX_FAVORITE_BOARDS);
   } catch { /* Invalid saved setting behaves as an empty list. */ }
   const boards = await prisma.board.findMany({
     where: { id: { in: ids }, ...boardAccess(userId) },
@@ -513,7 +514,7 @@ export async function listFavoriteBoards(userId: string) {
 }
 
 export async function setFavoriteBoards(userId: string, ids: string[]) {
-  if (ids.length > 3) throw new ApiError(400, "Você pode favoritar até três quadros. Remova um favorito para adicionar outro.");
+  if (ids.length > MAX_FAVORITE_BOARDS) throw new ApiError(400, FAVORITE_BOARDS_LIMIT_MESSAGE);
   const unique = [...new Set(ids)];
   const count = await prisma.board.count({ where: { id: { in: unique }, ...boardAccess(userId) } });
   if (count !== unique.length) throw new ApiError(404, "Quadro não encontrado");

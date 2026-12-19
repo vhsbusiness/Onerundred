@@ -181,7 +181,19 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
   check(await repo.lastBoardId(a.id)===boardA.id,'API reads and page prefetch do not count as visits');
   check((await request('POST',`/api/boards/${shared.id}/abrir`,{viewerId:b.id})).status===403,'Stale tab from different account cannot record a visit');
   check((await request('POST',`/api/boards/${board.id}/abrir`,{viewerId:a.id})).status===404,'Cannot remember inaccessible board');
+  // The five slots are per account and include boards shared with the member.
+  const favoritesUrl='/api/boards/favoritos';
+  const extraIds=[];
+  for(let i=0;i<3;i++) extraIds.push((await repo.createBoard(b.id,'FAVORITE-'+i)).id);
+  const five=[board.id,map.id,...extraIds.slice(0,2),shared.id];
+  check((await request('PUT',favoritesUrl,{ids:five},b)).ok,'Can save five favorite boards');
+  check((await request('PUT',favoritesUrl,{ids:[...five,extraIds[2]]},b)).status===400,'Sixth favorite rejected');
+  const readFavorites=async()=> (await (await request('GET',favoritesUrl,undefined,b)).json()).map(item=>item.id);
+  assert.deepEqual(await readFavorites(),five,'All five favorites persist in order after a rejected write');
+  assert.deepEqual(await (await request('GET',favoritesUrl)).json(),[],'Board favorites do not carry over to the owner');
   await prisma.boardMember.deleteMany({where:{boardId:shared.id,userId:b.id}});
+  assert.deepEqual(await readFavorites(),five.slice(0,4),'Revoking access frees a favorite slot');
+  check((await request('PUT',favoritesUrl,{ids:[...five.slice(0,4),extraIds[2]]},b)).ok,'Free slot can be reused');
   check(await repo.lastBoardId(b.id)===null,'Revoked board is not returned as last destination');
   // Favorites are personal, idempotent, and do not overwrite unrelated concurrent favorites.
   const trainingA=await prisma.project.create({data:{userId:a.id,name:'Favorite training',workout:'strength',startDate:'2026-11-17',days:0}});
